@@ -7,7 +7,13 @@ import { normalizeOutputImageTextRequirementsStructured, formatOutputImageTextRe
 import { normalizeVisualControls, serializeVisualControls } from "@/lib/image-visual-controls";
 import { getRelevantBrandKnowledge } from "@/lib/brand-knowledge";
 import { calendarPostBrandMismatch, findBrandOwnedCombinedVisualDirection, findBrandOwnedReferenceAnalysis } from "@/lib/brand-ownership";
-import { stripImageRatioText, isInstagramPlatform, NO_IMAGE_RATIO_INSTRUCTION } from "@/lib/image-prompt-ratio";
+import {
+  stripImageRatioText,
+  isInstagramPlatform,
+  resolveInstagramImageRatio,
+  buildImageRatioInstruction,
+  applyImageRatio,
+} from "@/lib/image-prompt-ratio";
 import {
   resolveImageStyleAndPreset,
   imageStylePresetErrorResponse,
@@ -397,6 +403,10 @@ export async function POST(request, { params }) {
 
     // ── Build userInput ───────────────────────────────────────────────────────
     const isInstagramPost = isInstagramPlatform(norm.platform);
+    // Single aspect ratio for Instagram: manual > Stories/Reels 9:16 > 4:5 default.
+    const instagramRatio = isInstagramPost
+      ? resolveInstagramImageRatio({ platform: norm.platform, format: norm.format, controls: normalizedVisualControls })
+      : null;
     const isCarouselPost = (norm.format || "").toLowerCase().includes("carousel");
 
     // Visual/brand-guideline knowledge only (purpose-filtered); never throws.
@@ -468,7 +478,7 @@ export async function POST(request, { params }) {
 
     // ── Append refinement block when refining an existing prompt ────────────
     const withRatioRule = (input) =>
-      isInstagramPost ? `${stripImageRatioText(input)}\n\n${NO_IMAGE_RATIO_INSTRUCTION}` : input;
+      isInstagramPost ? `${stripImageRatioText(input)}\n\n${buildImageRatioInstruction(instagramRatio)}` : input;
     const finalUserInput = withRatioRule(isRefinement
       ? [
           baseUserInput,
@@ -510,9 +520,10 @@ export async function POST(request, { params }) {
       if (cvdId) {
         finalPrompt = stripRatioMentions(finalPrompt) + concreteCompositionBlock;
       }
-      // Instagram calendar prompts never carry ratio/orientation/pixel text,
-      // whichever path produced it (template, preset block, reference block).
-      if (isInstagramPost) finalPrompt = stripImageRatioText(finalPrompt);
+      // Instagram calendar prompts carry exactly one ratio line: every other
+      // ratio/orientation/pixel mention (template, preset, reference block, model)
+      // is stripped first.
+      if (isInstagramPost) finalPrompt = applyImageRatio(finalPrompt, instagramRatio);
     } catch (aiErr) {
       console.error("[ImagePrompt] AI error:", aiErr.message);
       if (aiErr.message?.includes("not found")) {

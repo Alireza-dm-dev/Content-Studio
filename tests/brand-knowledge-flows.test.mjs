@@ -157,7 +157,7 @@ const unsavedRoute = await import("../app/api/content-calendar/regenerate-post/r
 const savedRoute = await import("../app/api/calendar-posts/[id]/regenerate/route.js");
 const imageRoute = await import("../app/api/content-calendar/[calendarId]/posts/[postId]/image-prompt/route.js");
 const videoRoute = await import("../app/api/content-calendar/[calendarId]/posts/[postId]/video-prompt/route.js");
-const { NO_IMAGE_RATIO_INSTRUCTION } = await import("../lib/image-prompt-ratio.js");
+const { buildImageRatioInstruction } = await import("../lib/image-prompt-ratio.js");
 const { getRelevantBrandKnowledge } = await import("../lib/brand-knowledge.js");
 
 for (const m of ["log", "info", "warn", "error"]) mock.method(console, m, () => {});
@@ -439,7 +439,7 @@ test("9. Change Slide Count: fact reaches the provider; caption/hashtags/hook/an
 
 // ── 11–12. Image / video prompts ──────────────────────────────────────────────
 
-test("10–11. image prompt: visual guideline included; support/pricing facts excluded; Instagram no-ratio rule intact", async () => {
+test("10–11. image prompt: visual guideline included; support/pricing facts excluded; Instagram 4:5 ratio rule intact", async () => {
   state.reply = () => "A technician and homeowner beside a finished solar roof, warm terracotta palette.";
   const res = await imagePrompt("cal-a", A);
   const data = await readBody(res);
@@ -448,7 +448,7 @@ test("10–11. image prompt: visual guideline included; support/pricing facts ex
   const k = knowledgeOf(c.prompt);
   assert.ok(k.includes(VISUAL));
   assert.ok(!c.prompt.includes(FACT) && !c.prompt.includes(PRICING), "non-visual facts must not flood the image prompt");
-  assert.ok(c.prompt.includes(NO_IMAGE_RATIO_INSTRUCTION));
+  assert.ok(c.prompt.includes(buildImageRatioInstruction("4:5")));
 });
 
 test("12. video prompt: visual guideline included; support/pricing facts excluded", async () => {

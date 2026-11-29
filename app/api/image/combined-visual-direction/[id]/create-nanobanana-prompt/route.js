@@ -4,7 +4,13 @@ import { requireResourceBrandAccess } from "@/lib/brand-access";
 import { findBrandOwnedReferenceAnalysis, ownerBrandId } from "@/lib/brand-ownership";
 import { generateWithPromptTemplate } from "@/lib/ai";
 import { normalizeVisualControls, serializeVisualControls } from "@/lib/image-visual-controls";
-import { stripImageRatioText, isInstagramPlatform, NO_IMAGE_RATIO_INSTRUCTION } from "@/lib/image-prompt-ratio";
+import {
+  stripImageRatioText,
+  isInstagramPlatform,
+  resolveInstagramImageRatio,
+  buildImageRatioInstruction,
+  applyImageRatio,
+} from "@/lib/image-prompt-ratio";
 import {
   resolveImageStyleAndPreset,
   imageStylePresetErrorResponse,
@@ -513,15 +519,21 @@ export async function POST(request, { params }) {
     }
 
     // Calendar-post reference flow on Instagram (or no platform recorded — the
-    // post-type default above is Instagram): no ratio/orientation/pixel text.
-    const platformMatch = /^\s*Platform:\s*(.+)$/im.exec(cvd.rawIdeaOrPostInformation || "");
+    // post-type default above is Instagram): exactly one ratio instruction
+    // (manual > Stories/Reels 9:16 > 4:5 default).
+    const postInfo = cvd.rawIdeaOrPostInformation || "";
+    const platformMatch = /^\s*Platform:\s*(.+)$/im.exec(postInfo);
+    const formatMatch = /^\s*Format:\s*(.+)$/im.exec(postInfo);
     const isInstagramCalendarPrompt =
       (Boolean(cvd.calendarPostId) || String(cvd.sourceFlow || "").startsWith("calendar_post")) &&
       (!platformMatch || isInstagramPlatform(platformMatch[1]));
+    const instagramRatio = isInstagramCalendarPrompt
+      ? resolveInstagramImageRatio({ platform: platformMatch?.[1], format: formatMatch?.[1], controls: visualControls })
+      : null;
 
     const joinedInput = userInputParts.join("\n");
     const userInput = isInstagramCalendarPrompt
-      ? `${stripImageRatioText(joinedInput)}\n\n${NO_IMAGE_RATIO_INSTRUCTION}`
+      ? `${stripImageRatioText(joinedInput)}\n\n${buildImageRatioInstruction(instagramRatio)}`
       : joinedInput;
 
     console.log("[NanobananaPrompt] userInput length:", userInput.length);
@@ -542,7 +554,7 @@ export async function POST(request, { params }) {
       // Sanitize before the legacy stripRatioMentions, which drops whole sentences.
       if (isInstagramCalendarPrompt) finalPrompt = stripImageRatioText(finalPrompt);
       finalPrompt = stripRatioMentions(finalPrompt) + concreteCompositionBlock;
-      if (isInstagramCalendarPrompt) finalPrompt = stripImageRatioText(finalPrompt);
+      if (isInstagramCalendarPrompt) finalPrompt = applyImageRatio(finalPrompt, instagramRatio);
 
       console.log("[NanobananaPrompt] Generated prompt length:", finalPrompt.length);
     } catch (aiErr) {
