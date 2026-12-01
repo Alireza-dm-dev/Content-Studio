@@ -21,6 +21,7 @@ import {
 import StepCalendarForm from "./StepCalendarForm";
 import StepCalendarOutput from "./StepCalendarOutput";
 import { ReferenceFileUpload } from "@/components/ReferenceFileUpload";
+import { UrlAnalysisReport } from "@/components/UrlAnalysisReport";
 import { normalizeBrandIdentityOutput, createCompactBrandVisualIdentitySummaryForImagePrompt } from "@/lib/brand-identity-utils";
 
 // ─── Step Indicator ───────────────────────────────────────────────────────────
@@ -774,6 +775,10 @@ function StepSuggestorForm({ brand, brandIdentity, form, setForm, onBack, onGene
         throw new Error("No post ideas returned. Check that the post-suggestor template has real content in the Prompt Library.");
       }
 
+      const failedLinks = (data.urlAnalysis ?? []).filter(r => r.status !== "analysed").length;
+      if (failedLinks > 0) {
+        toast.warning(`${failedLinks} link${failedLinks !== 1 ? "s" : ""} could not be analysed. Generation used your other information — see the web pages panel for details.`);
+      }
       onGenerated({
         posts: data.posts,
         seasonalDates: data.seasonalDates ?? [],
@@ -781,6 +786,7 @@ function StepSuggestorForm({ brand, brandIdentity, form, setForm, onBack, onGene
         model: data.model,
         usage: data.usage,
         requestedCount: data.requestedCount,
+        urlAnalysis: data.urlAnalysis ?? [],
       });
     } catch (err) {
       console.error("[SuggestorForm] Generation error:", err);
@@ -1220,7 +1226,7 @@ function PostCard({ post, selected, onToggle, onUpdate, onRemove }) {
 
 // ─── Step 2: Review Post Ideas ────────────────────────────────────────────────
 
-function StepReviewAndSave({ brand, formData, initialPosts, seasonalDates = [], model, usage, requestedCount, onBack, onNextStep }) {
+function StepReviewAndSave({ brand, formData, initialPosts, seasonalDates = [], model, usage, requestedCount, urlAnalysis = [], onBack, onNextStep }) {
   const router = useRouter();
   const [posts, setPosts] = useState(() =>
     initialPosts.map((p, i) => ({ ...p, _id: `${Date.now()}-${i}` }))
@@ -1231,6 +1237,8 @@ function StepReviewAndSave({ brand, formData, initialPosts, seasonalDates = [], 
   const [datesCollapsed, setDatesCollapsed] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
+  // URL analysis of the most recent post-idea run (initial or "More Ideas").
+  const [urlReport, setUrlReport] = useState({ results: urlAnalysis, fromMoreIdeas: false, run: 0 });
 
   function togglePost(id) {
     setSelected(prev => {
@@ -1296,6 +1304,12 @@ function StepReviewAndSave({ brand, formData, initialPosts, seasonalDates = [], 
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "Failed.");
         rawPosts = data.posts ?? [];
+        const moreIdeasReport = data.urlAnalysis ?? [];
+        setUrlReport(prev => ({ results: moreIdeasReport, fromMoreIdeas: true, run: prev.run + 1 }));
+        const unreadLinks = moreIdeasReport.filter(r => r.status !== "analysed").length;
+        if (unreadLinks > 0) {
+          toast.warning(`${unreadLinks} link${unreadLinks !== 1 ? "s" : ""} could not be analysed for the new ideas. They used your other information — see the web pages panel for details.`);
+        }
       }
       const newPosts = rawPosts.map((p, i) => ({
         ...p,
@@ -1362,6 +1376,11 @@ function StepReviewAndSave({ brand, formData, initialPosts, seasonalDates = [], 
 
   return (
     <div className="space-y-5 max-w-3xl">
+      <UrlAnalysisReport
+        key={urlReport.run}
+        results={urlReport.results}
+        title={urlReport.fromMoreIdeas ? "Web pages used for the latest \u201cMore Ideas\u201d" : "Web pages used as references"}
+      />
       {/* Header stats */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
@@ -1656,11 +1675,11 @@ function CreateCalendarInner() {
           referenceAttachments={referenceAttachments}
           setReferenceAttachments={setReferenceAttachments}
           onBack={() => setStep(0)}
-          onGenerated={({ posts, seasonalDates: sd, formData, model, usage, requestedCount }) => {
+          onGenerated={({ posts, seasonalDates: sd, formData, model, usage, requestedCount, urlAnalysis }) => {
             setSuggestorFormData(formData);
             setGeneratedPosts(posts);
             setSeasonalDates(sd ?? []);
-            setSuggestionMeta({ model, usage, requestedCount });
+            setSuggestionMeta({ model, usage, requestedCount, urlAnalysis: urlAnalysis ?? [] });
             setStep(2);
           }}
         />
@@ -1676,6 +1695,7 @@ function CreateCalendarInner() {
           model={suggestionMeta?.model}
           usage={suggestionMeta?.usage}
           requestedCount={suggestionMeta?.requestedCount}
+          urlAnalysis={suggestionMeta?.urlAnalysis ?? []}
           onBack={() => setStep(1)}
           onNextStep={({ selectedPosts, chosenSeasonalDates }) => {
             setSelectedPostIdeas(selectedPosts);
@@ -1724,7 +1744,7 @@ function CreateCalendarInner() {
             setCalendarPosts(data.posts ?? []);
             setCalendarRaw(data.raw ?? "");
             setCalendarFormData(data.formData ?? null);
-            setCalendarMeta({ model: data.model, usage: data.usage });
+            setCalendarMeta({ model: data.model, usage: data.usage, urlAnalysis: data.urlAnalysis ?? [] });
             setStep(4);
           }}
           brandId={brand.id}
@@ -1742,6 +1762,7 @@ function CreateCalendarInner() {
           rawOutput={calendarRaw}
           model={calendarMeta?.model}
           usage={calendarMeta?.usage}
+          urlAnalysis={calendarMeta?.urlAnalysis ?? []}
           onBack={() => setStep(3)}
           referenceAttachments={referenceAttachments}
         />

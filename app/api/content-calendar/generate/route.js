@@ -22,6 +22,7 @@ import {
   getProviderTimeoutForAttempt,
 } from "@/lib/calendar-generation-budget";
 import { respondWithHeartbeat } from "@/lib/heartbeat-json-response";
+import { analyzeUrlEntries, collectFieldUrlEntries, collectSelectedPostUrlEntries, collectAttachmentLinkEntries, CALENDAR_GENERATION_URL_FIELDS } from "@/lib/url-context";
 
 // Upper bound for platforms that honour it; the real limit is the per-request
 // generation budget (lib/calendar-generation-budget.js, at most 600s).
@@ -665,6 +666,24 @@ async function handleGenerate(request) {
     // ── 4. Build context strings ─────────────────────────────────────────────
     const identitySummary = buildIdentitySummary(identity, brand);
 
+    // Links in the calendar fields, selected post ideas and uploaded documents
+    // are fetched and analysed once, before the batches. The phase has its own
+    // cap inside the generation budget; a failed link never stops generation.
+    const urlContext = await analyzeUrlEntries(
+      [
+        ...collectFieldUrlEntries(CALENDAR_GENERATION_URL_FIELDS, formFields),
+        ...collectSelectedPostUrlEntries(selectedPosts),
+        ...collectAttachmentLinkEntries(attachmentContext.attachments),
+      ],
+      {
+        query: [
+          formFields.mainMonthlySubject, formFields.mainGoal, formFields.mainOfferOrMessage,
+          formFields.importantDetailsToInclude, formFields.priorityContentIdeas, brand.mainServicesOrProducts,
+        ].filter((v) => typeof v === "string" && v).join("\n"),
+        logPrefix: "[CalendarGenerate]",
+      },
+    );
+
     const selectedPostIdeasText = selectedPosts.length > 0
       ? selectedPosts.map((p, i) =>
           `${i + 1}. Hook: "${p.suggestedHook ?? ""}"` +
@@ -720,6 +739,7 @@ async function handleGenerate(request) {
         selectedPostIdeasText,
         attachmentBlock: attachmentContext.block,
         brandKnowledgeBlock: knowledge.block,
+        webContextBlock: urlContext.block,
         contentLanguage,
       });
     }
@@ -1098,6 +1118,7 @@ async function handleGenerate(request) {
       success: true,
       posts: finalPosts,
       tables: null,
+      urlAnalysis: urlContext.report,
     });
 
   } catch (err) {

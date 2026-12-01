@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { UrlAnalysisReport } from "@/components/UrlAnalysisReport";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -786,7 +787,7 @@ function emptyPost(n) {
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function StepCalendarOutput({
-  brand, formData, initialPosts, rawOutput, model, usage, onBack, referenceAttachments,
+  brand, formData, initialPosts, rawOutput, model, usage, onBack, referenceAttachments, urlAnalysis = [],
 }) {
   const router = useRouter();
 
@@ -895,6 +896,7 @@ export default function StepCalendarOutput({
 
   return (
     <div className="max-w-full space-y-5">
+      <UrlAnalysisReport results={urlAnalysis} />
       {/* Header */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>

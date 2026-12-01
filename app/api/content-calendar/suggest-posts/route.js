@@ -7,6 +7,7 @@ import { getCurrentUser, getBrandCalendarAccess } from "@/lib/auth";
 import { resolveCalendarAttachmentContext } from "@/lib/calendar-attachment-context";
 import { getRelevantBrandKnowledge } from "@/lib/brand-knowledge";
 import { buildLanguageInstruction, normalizeLanguageCode } from "@/lib/content-language";
+import { analyzeUrlEntries, collectFieldUrlEntries, collectAttachmentLinkEntries, SUGGEST_POSTS_URL_FIELDS } from "@/lib/url-context";
 
 const str = (v) => (typeof v === "string" ? v : Array.isArray(v) ? v.join(" ") : "");
 
@@ -308,6 +309,21 @@ export async function POST(request) {
       userInput += "\n\n=== INTERPRETED UPLOADED REFERENCE MATERIAL ===\n" + attachmentContext.block;
     }
 
+    // Links in the form fields and in uploaded documents are fetched and
+    // analysed; their content is added as untrusted reference data. Failed
+    // links are listed so the model never describes them. Never throws.
+    const urlContext = await analyzeUrlEntries(
+      [
+        ...collectFieldUrlEntries(SUGGEST_POSTS_URL_FIELDS, body),
+        ...collectAttachmentLinkEntries(attachmentContext.attachments),
+      ],
+      {
+        query: [monthlyObjective, offers, campaignEvents, additionalNotes, brand.mainServicesOrProducts, brand.businessType].map(str).join("\n"),
+        logPrefix: "[SuggestPosts]",
+      },
+    );
+    if (urlContext.block) userInput += "\n\n" + urlContext.block;
+
     userInput += "\n\n" + buildLanguageInstruction(contentLanguage);
 
     console.log("[SuggestPosts] userInput length:", userInput.length, "chars | safeCount:", safeCount);
@@ -364,6 +380,7 @@ export async function POST(request) {
       success: true,
       posts,
       seasonalDates,
+      urlAnalysis: urlContext.report,
       strategicSummary,
       recommendedContentMix,
       contentGaps,

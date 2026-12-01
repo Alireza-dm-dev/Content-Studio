@@ -20,6 +20,7 @@
 - **Workspace reviews** — token-based public review pages (`/review/[token]`, `WorkspaceReviewPanel`), configurable brand scope, allow comments, expiry
 - **Content reports** — per-brand content reporting (`/content-report`, `app/api/content-report/`)
 - **Calendar attachment interpretation** — upload calendar attachments (PDF/images), extract text via AI, and inject interpreted context into the calendar workflow (`lib/calendar-attachment-{utils,context,interpreter}.js`)
+- **Web page references in calendar creation** — links entered in post-idea and calendar fields (and links inside uploaded reference documents) are fetched and analysed; page text and product data are given to the AI as untrusted reference data, unreadable links are reported and never described, and a per-link status panel (analysed / failed / skipped / partial) appears on the review steps, including after "More Ideas"
 - **LinkedIn publishing scaffolding** — LinkedIn-specific components and API handlers alongside the generic publishing system
 - **Settings** — OpenAI API key management (DB-backed via the `Settings` table and `/api/settings`, with show/hide toggle), AI connectivity test (`AiTestCard`), Google Drive export status panel, local storage path reference, "About" panel (version, DB, framework, AI model badges)
 - **Navigation & shell** — persistent sidebar nav across multiple routes, toasts (`sonner`), light/dark theming (`next-themes`)

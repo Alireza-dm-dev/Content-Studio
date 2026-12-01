@@ -376,6 +376,11 @@ export default function StepCalendarForm({
 
       const posts = result.posts;
 
+      const failedLinks = (data.urlAnalysis ?? []).filter(r => r.status !== "analysed").length;
+      if (failedLinks > 0) {
+        toast.warning(`${failedLinks} link${failedLinks !== 1 ? "s" : ""} could not be analysed. Generation used your other information — see the web pages panel for details.`);
+      }
+
       onGenerated({
         posts,
         tables: data.tables ?? null,
@@ -383,6 +388,7 @@ export default function StepCalendarForm({
         usage: data.usage,
         model: data.model,
         formData: form,
+        urlAnalysis: data.urlAnalysis ?? [],
       });
     } catch (err) {
       // Never swallow this. Reaching here means the response was not valid JSON

@@ -85,6 +85,14 @@ All database access goes through `lib/prisma.js` (singleton). Server Components 
 
 Uploaded files are stored under `public/uploads/` with three subdirectories: `images/`, `videos/`, `logos/`. Paths stored in the DB (`filePath` fields) are relative to `public/`.
 
+### Web page references (URL analysis)
+
+Calendar generation and post-idea routes fetch links found in their fields via `lib/url-context.js` → `lib/url-resource-utils.js`.
+
+- Never fetch a user-supplied URL with global `fetch`; use `fetchAndExtractResource` (SSRF checks, DNS-pinned lookup, redirect re-validation, size/time caps).
+- Fetched page text is untrusted: it only enters prompts through `buildUrlContextBlock` (delimited, sanitised, "data not instructions"). Unreadable links are listed so the model never describes them.
+- HTML parsing in `url-resource-utils.js` must stay linear (indexOf scans). Do not add lazy `[\s\S]*?</tag>` or `<[^>]+>` regexes — they block the event loop on hostile pages.
+
 ### Settings
 
 App settings (e.g., `OPENAI_API_KEY`) are stored in the `Settings` table as key-value pairs via `/api/settings`. The `OPENAI_API_KEY` in `.env` is a fallback placeholder only.
