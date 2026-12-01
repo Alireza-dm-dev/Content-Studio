@@ -3,6 +3,9 @@
 //   - enough source text → a structurally valid fallback (exact labelled count),
 //   - not enough → a clean 422 CALENDAR_OUTPUT_INVALID with nothing written,
 // never an undersized carousel accepted by one route and rejected by another.
+// Regeneration additionally treats on-image text with the WRONG slide count as
+// a slide-count error: one targeted retry, then 422 with nothing written
+// (lib/calendar-slide-regeneration.js). Missing image text still falls back.
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 
@@ -10,7 +13,7 @@ const realUtils = await import("../lib/calendar-post-utils.js");
 
 const FOUR_SLIDES = "اسلاید ۱: مشکل رایج\nاسلاید ۲: علت اصلی\nاسلاید ۳: راه‌حل ما\nاسلاید ۴: نتیجه نهایی";
 
-const state = { aiRaw: null, writes: [], src: null };
+const state = { aiRaw: null, writes: [], src: null, aiCalls: 0, regenOitr: undefined };
 
 function rowFor(src) {
   return {
@@ -48,7 +51,7 @@ mock.module("@/lib/calendar-attachment-context", {
   },
 });
 mock.module("@/lib/ai", {
-  exports: { generateWithPromptTemplate: async () => ({ content: null, raw: state.aiRaw(), finishReason: "stop" }) },
+  exports: { generateWithPromptTemplate: async () => { state.aiCalls++; return { content: null, raw: state.aiRaw(), finishReason: "stop" }; } },
 });
 
 const generate = await import("../app/api/content-calendar/generate/route.js");
@@ -59,9 +62,10 @@ const req = (body) => new Request("http://localhost/x", { method: "POST", header
 // The AI's own image text is a 1-slide carousel → fails validation → fallback runs.
 const BAD_OITR = { type: "carousel", slides: [{ slideNumber: 1, fields: { main_headline: "تک" } }] };
 
-function setup(src) {
+function setup(src, { regenOitr = BAD_OITR } = {}) {
   state.src = src;
   state.writes = [];
+  state.aiCalls = 0;
   let n = 0;
   state.aiRaw = () => JSON.stringify({
     // generate: a posts array; regenerate: a single post object.
@@ -71,12 +75,12 @@ function setup(src) {
       outputImageTextRequirementsStructured: BAD_OITR,
     })),
     postNumber: 1,
-    outputImageTextRequirementsStructured: BAD_OITR,
+    ...(regenOitr ? { outputImageTextRequirementsStructured: regenOitr } : {}),
   });
 }
 
-async function runAll(src) {
-  setup(src);
+async function runAll(src, opts) {
+  setup(src, opts);
   const g = await generate.POST(req({
     brandId: "brand-1", numberOfPostsNeeded: 4, mainMonthlySubject: "ماه لبخند", platforms: "Instagram",
     requiredPostFormats: "Carousel", calendarPeriodStart: "2026-11-01", calendarPeriodEnd: "2026-11-30",
@@ -93,8 +97,23 @@ async function runAll(src) {
   };
 }
 
-test("enough source: all three routes return a valid fallback with the exact labelled slide count", async () => {
+test("regeneration: image text with the wrong slide count is retried once, then rejected with nothing written", async () => {
   const r = await runAll({ hookTitle: "لبخند زیبا", caption: "", contentStructure: FOUR_SLIDES });
+  assert.equal(r.generate.status, 200, "initial generation still uses the fallback");
+  for (const name of ["saved", "unsaved"]) {
+    assert.equal(r[name].status, 422, `${name}: ${JSON.stringify(r[name].data).slice(0, 300)}`);
+    assert.equal(r[name].data.code, "SLIDE_COUNT_MISMATCH", name);
+    assert.match(r[name].data.error, /The post was not changed/);
+    assert.equal(r[name].data.post, undefined, name);
+  }
+  // generate: 1 batch call; saved: 2 (retry); unsaved: 2 (retry).
+  assert.equal(state.aiCalls, 5);
+  assert.deepEqual(state.writes, [], "nothing is written after a failed retry");
+});
+
+test("enough source: all three routes return a valid fallback with the exact labelled slide count", async () => {
+  // Regeneration returns no image text at all → the shared fallback fills it.
+  const r = await runAll({ hookTitle: "لبخند زیبا", caption: "", contentStructure: FOUR_SLIDES }, { regenOitr: null });
   assert.equal(r.generate.status, 200, JSON.stringify(r.generate.data).slice(0, 300));
   assert.equal(r.saved.status, 200, JSON.stringify(r.saved.data).slice(0, 300));
   assert.equal(r.unsaved.status, 200, JSON.stringify(r.unsaved.data).slice(0, 300));

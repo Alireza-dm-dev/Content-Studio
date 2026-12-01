@@ -5,6 +5,7 @@ import { generateWithPromptTemplate } from "@/lib/ai";
 import { normalizeBrandIdentityOutput, createCompactBrandVisualIdentitySummaryForImagePrompt } from "@/lib/brand-identity-utils";
 import { normalizeOutputImageTextRequirementsStructured, formatOutputImageTextRequirementsForDisplay } from "@/lib/calendar-post-utils";
 import { normalizeVisualControls, serializeVisualControls } from "@/lib/image-visual-controls";
+import { selectCarouselSlide, scopePostToSlide, pickSlideImageText } from "@/lib/calendar-slide-count";
 import { getRelevantBrandKnowledge } from "@/lib/brand-knowledge";
 import { calendarPostBrandMismatch, findBrandOwnedCombinedVisualDirection, findBrandOwnedReferenceAnalysis } from "@/lib/brand-ownership";
 import {
@@ -326,7 +327,18 @@ export async function POST(request, { params }) {
       error: "Please create or approve brand identity before creating prompts from this calendar post.",
     }, { status: 400 });
 
-    const norm = resolvePost(post);
+    // A single-slide prompt is validated against the post's real slide count and
+    // then built from a view of the post that holds only that slide's content,
+    // visual note and on-image text (plus the overall visual system).
+    const fullPost = resolvePost(post);
+    let selectedSlide = null;
+    if (carouselMode === "exact_slide") {
+      selectedSlide = selectCarouselSlide(fullPost, carouselSlideNumber);
+      if (!selectedSlide.ok) {
+        return NextResponse.json({ success: false, code: "INVALID_SLIDE_NUMBER", error: selectedSlide.error }, { status: 400 });
+      }
+    }
+    const norm = selectedSlide ? scopePostToSlide(fullPost, selectedSlide) : fullPost;
     const { brandVisualIdentity } = normalizeBrandIdentityOutput(identity);
     const brandSummary = createCompactBrandVisualIdentitySummaryForImagePrompt(brandVisualIdentity);
 
@@ -377,7 +389,12 @@ export async function POST(request, { params }) {
     // (normalizeOutputImageTextRequirementsStructured already parsed it for us
     // so old string-only posts go through the exact same clean formatter),
     // 4) the legacy simple imageText field.
-    const effectiveImageTextReqs = outputImageTextRequirements?.trim()
+    // For a single slide, an override that lists every slide is narrowed to the
+    // selected slide; free text the user typed for this slide is used as is.
+    const overrideText = outputImageTextRequirements?.trim()
+      ? (selectedSlide ? pickSlideImageText(outputImageTextRequirements, selectedSlide.slideNumber) ?? outputImageTextRequirements.trim() : outputImageTextRequirements.trim())
+      : "";
+    const effectiveImageTextReqs = overrideText
       || formatOutputImageTextRequirementsForDisplay(norm.outputImageTextRequirementsStructured ?? norm.outputImageTextRequirements)
       || norm.imageText
       || "";
@@ -391,12 +408,16 @@ export async function POST(request, { params }) {
           norm.contentStructure && `Carousel content structure: ${norm.contentStructure}`,
         ].filter(Boolean).join("\n");
       }
-      if (carouselMode === "exact_slide") {
+      if (selectedSlide) {
+        const outline = selectedSlide.outline
+          .map((s) => `Slide ${s.slideNumber}${s.role ? ` (${s.role})` : ""}${s.slideNumber === selectedSlide.slideNumber ? " ← this image" : ""}`)
+          .join(", ");
         return [
           "=== CAROUSEL SETTINGS ===",
-          `Mode: Exact slide — create a prompt for slide ${carouselSlideNumber} only.`,
-          norm.contentStructure && `Full carousel structure for context: ${norm.contentStructure}`,
-        ].filter(Boolean).join("\n");
+          `Mode: Exact slide — create a prompt for slide ${selectedSlide.slideNumber} of ${selectedSlide.slideCount} only.`,
+          `Carousel outline (for visual consistency only): ${outline}.`,
+          "Use only this slide's content, visual note and on-image text given above. Match the overall carousel visual system so the slide fits the set, and do not depict or write the text of any other slide.",
+        ].join("\n");
       }
       return null;
     })();
@@ -551,7 +572,7 @@ export async function POST(request, { params }) {
       imageMode: cvdId ? "with_reference" : "without_reference",
       combinedVisualDirectionId: cvdId,
       carouselMode,
-      carouselSlideNumber: carouselSlideNumber || null,
+      carouselSlideNumber: selectedSlide ? selectedSlide.slideNumber : null,
       outputImageTextRequirements: effectiveImageTextReqs || null,
     };
 

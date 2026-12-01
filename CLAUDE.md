@@ -93,6 +93,15 @@ Calendar generation and post-idea routes fetch links found in their fields via `
 - Fetched page text is untrusted: it only enters prompts through `buildUrlContextBlock` (delimited, sanitised, "data not instructions"). Unreadable links are listed so the model never describes them.
 - HTML parsing in `url-resource-utils.js` must stay linear (indexOf scans). Do not add lazy `[\s\S]*?</tag>` or `<[^>]+>` regexes — they block the event loop on hostile pages.
 
+### Carousel slide count
+
+Slide count is not stored: it is derived from Content Structure headings (`findSlideHeadings` / `parseSlideCountFromContentStructure` in `lib/calendar-post-utils.js`) and must agree with the per-slide Visual Direction notes and the on-image text slides.
+
+- Regeneration (both routes) goes through `runValidatedRegeneration` in `lib/calendar-slide-regeneration.js`: every scope keeps the count, an explicit slide total in a Custom Instruction is routed to the `change_slide_count` workflow, and a wrong-count response gets one targeted retry, then a 422 with nothing written.
+- Manual edits that change the count are synced by `lib/calendar-slide-sync.js` (PATCH route + unsaved review table); conflicting hand edits are refused, stale image outputs are detached in the same transaction (never deleted).
+- Single-slide image prompts use `selectCarouselSlide` / `scopePostToSlide` so the AI only sees the selected slide.
+- Unverified browser / live-AI checks are tracked in `docs/PRE_DEPLOYMENT_CHECKS.md`.
+
 ### Settings
 
 App settings (e.g., `OPENAI_API_KEY`) are stored in the `Settings` table as key-value pairs via `/api/settings`. The `OPENAI_API_KEY` in `.env` is a fallback placeholder only.

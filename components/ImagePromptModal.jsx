@@ -10,6 +10,7 @@ import GenerationReferenceImageInput from "@/components/GenerationReferenceImage
 import HiggsfieldImageGenerationCard from "@/components/HiggsfieldImageGenerationCard";
 import OpenAIImageGenerationCard from "@/components/OpenAIImageGenerationCard";
 import { formatOutputImageTextRequirementsForDisplay } from "@/lib/calendar-post-utils";
+import { getPostSlideCount } from "@/lib/calendar-slide-count";
 import { defaultVisualControls, ASPECT_RATIO_OPTIONS } from "@/lib/image-visual-controls";
 import ImageVisualProductionControls from "@/components/ImageVisualProductionControls";
 
@@ -49,6 +50,8 @@ export default function ImagePromptModal({ post, calendarId, brandId, onClose })
   // Carousel
   const format = (post.format || "").toLowerCase();
   const isCarousel = format.includes("carousel");
+  // The slide picker only offers slides the post actually has.
+  const slideCount = isCarousel ? getPostSlideCount(post) : 0;
 
   const [carouselMode, setCarouselMode] = useState(
     isCarousel ? "full_carousel" : "not_carousel"
@@ -208,7 +211,7 @@ export default function ImagePromptModal({ post, calendarId, brandId, onClose })
         brandId,
         outputImageTextRequirements,
         carouselMode: isCarousel ? carouselMode : "not_carousel",
-        carouselSlideNumber: carouselMode === "exact_slide" ? carouselSlideNumber : null,
+        carouselSlideNumber: carouselMode === "exact_slide" ? Math.min(carouselSlideNumber, slideCount) : null,
         combinedVisualDirectionId: combined?.id || null,
         visualControls,
         ...(promptGuidance.trim() ? { promptGuidance: promptGuidance.trim() } : {}),
@@ -260,7 +263,7 @@ export default function ImagePromptModal({ post, calendarId, brandId, onClose })
         brandId,
         outputImageTextRequirements,
         carouselMode: isCarousel ? carouselMode : "not_carousel",
-        carouselSlideNumber: carouselMode === "exact_slide" ? carouselSlideNumber : null,
+        carouselSlideNumber: carouselMode === "exact_slide" ? Math.min(carouselSlideNumber, slideCount) : null,
         combinedVisualDirectionId: combined?.id || null,
         visualControls,
         currentPrompt: finalPrompt,
@@ -358,16 +361,30 @@ export default function ImagePromptModal({ post, calendarId, brandId, onClose })
                 ))}
               </div>
               {carouselMode === "exact_slide" && (
-                <div className="flex items-center gap-2 mt-2">
-                  <label className="text-xs text-muted-foreground">Slide number:</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={carouselSlideNumber}
-                    onChange={e => setCarouselSlideNumber(Number(e.target.value))}
-                    className="w-16 h-8 rounded-md border border-input bg-transparent px-2 text-xs"
-                  />
-                </div>
+                slideCount > 0 ? (
+                  <div className="mt-2 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="ipm-slide" className="text-xs text-muted-foreground">Slide:</label>
+                      <select
+                        id="ipm-slide"
+                        value={Math.min(carouselSlideNumber, slideCount)}
+                        onChange={e => setCarouselSlideNumber(Number(e.target.value))}
+                        className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
+                      >
+                        {Array.from({ length: slideCount }, (_, i) => (
+                          <option key={i + 1} value={i + 1}>{`Slide ${i + 1} of ${slideCount}`}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Only this slide&apos;s content, visual note and image text are used.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-destructive">
+                    This carousel&apos;s slides could not be read from its Content Structure, so a single slide can&apos;t be selected. Use the full carousel prompt or fix the Content Structure.
+                  </p>
+                )
               )}
             </div>
           )}

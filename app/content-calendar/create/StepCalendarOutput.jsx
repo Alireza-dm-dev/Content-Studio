@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { SlideCountRegenForm } from "@/components/SlideCountRegenForm";
-import { getPostSlideCount, isCarouselFormat, validateSlideCountRequest } from "@/lib/calendar-slide-count";
+import { getPostSlideCount, isCarouselFormat, validateSlideCountRequest, inspectCarouselSlides } from "@/lib/calendar-slide-count";
+import { syncSlideFieldsForEdit, describeSlideSync } from "@/lib/calendar-slide-sync";
 import {
   ArrowLeft, Save, Loader2, Pencil, Trash2, Plus, Check, X, AlertCircle, Sparkles,
 } from "lucide-react";
@@ -299,6 +300,8 @@ function RegenerateUnsavedPanel({ post, brandId, calendarContext, onDone, onCanc
   const slidePost = post;
   const canChangeSlideCount = isCarouselFormat(slidePost?.format);
   const currentSlideCount = getPostSlideCount(slidePost);
+  // Read-only: legacy carousels whose fields disagree are reported, never auto-repaired.
+  const slideConsistency = inspectCarouselSlides(slidePost ? normalizePost(slidePost, 0) : null);
   const slideCountCheck = scope === "change_slide_count"
     ? validateSlideCountRequest(slidePost, newSlideCount, slideCountInstruction)
     : null;
@@ -385,6 +388,8 @@ function RegenerateUnsavedPanel({ post, brandId, calendarContext, onDone, onCanc
       if (!data.success) throw new Error(data.error ?? "Regeneration failed.");
       onUpdatePost(post._id, data.post);
       setSummary(buildSummaryText(scope, customInstruction));
+      // A Custom Instruction asking for a slide count runs the slide-count workflow.
+      if (data.notice) toast.info(data.notice);
     } catch (err) {
       console.error("[RegenerateUnsaved]", err);
       toast.error(err.message || "Regeneration failed. Please try again.");
@@ -398,6 +403,11 @@ function RegenerateUnsavedPanel({ post, brandId, calendarContext, onDone, onCanc
       <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary" />AI Regenerate Post
       </p>
+      {slideConsistency.isCarousel && !slideConsistency.consistent && (
+        <p className="text-xs text-amber-600" role="status">
+          This carousel&apos;s slide fields disagree: {slideConsistency.issues.join(" ")} Regeneration targets the Content Structure count ({slideConsistency.structureCount || "unknown"}); nothing is changed until you regenerate or edit.
+        </p>
+      )}
       <div className="flex gap-2 flex-wrap">
         {visibleRegenOptions.map(opt => (
           <button key={opt.value} type="button"
@@ -609,9 +619,18 @@ function CalendarTable({ posts, view, onUpdatePost, onRemovePost, brandId, calen
   }
 
   function saveEdit() {
-    // outputImageTextRequirements / outputImageTextRequirementsStructured are
-    // preserved unchanged from norm — only imageText may have been edited.
-    onUpdatePost(editingId, draft);
+    // A changed slide count in Content Structure brings Visual Direction and
+    // Image Text into step (same rules as the saved-post edit route).
+    const original = posts.find(p => p._id === editingId);
+    const sync = original
+      ? syncSlideFieldsForEdit({ previous: normalizePost(original, 0), next: draft })
+      : { kind: "unchanged" };
+    if (sync.kind === "conflict") {
+      toast.error(sync.error);
+      return;
+    }
+    onUpdatePost(editingId, sync.kind === "synced" ? { ...draft, ...sync.fields } : draft);
+    if (sync.kind === "synced") toast.success(describeSlideSync(sync.summary));
     setEditingId(null);
     setDraft(null);
   }

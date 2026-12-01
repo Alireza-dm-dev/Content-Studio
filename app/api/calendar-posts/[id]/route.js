@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { normalizeOutputImageTextRequirementsStructured } from "@/lib/calendar-post-utils";
+import { normalizeOutputImageTextRequirementsStructured, normalizePost } from "@/lib/calendar-post-utils";
+import { syncSlideFieldsForEdit, describeSlideSync } from "@/lib/calendar-slide-sync";
+import { detachSlideSpecificOutputs, describeStaleOutputs } from "@/lib/calendar-slide-staleness";
 import { getBrandCalendarAccess } from "@/lib/auth";
 
 export async function PATCH(request, { params }) {
@@ -8,7 +10,11 @@ export async function PATCH(request, { params }) {
 
   const post = await prisma.calendarPost.findUnique({
     where: { id },
-    select: { id: true, postData: true, calendar: { select: { brandId: true, status: true } } },
+    select: {
+      id: true, postData: true, format: true, contentStructure: true, visualDirection: true,
+      outputImageTextRequirements: true,
+      calendar: { select: { brandId: true, status: true } },
+    },
   });
   if (!post) return NextResponse.json({ error: "Post not found" }, { status: 404 });
 
@@ -23,6 +29,30 @@ export async function PATCH(request, { params }) {
   try { body = await request.json(); }
   catch (e) {
     return NextResponse.json({ success: false, error: "Invalid request body.", details: e.message }, { status: 400 });
+  }
+
+  // ── Carousel slide-count edits ────────────────────────────────────────────
+  // When the edit changes how many slides Content Structure lists, the other
+  // slide-based fields are brought into step (lib/calendar-slide-sync.js) and
+  // stale image outputs are detached in the same transaction as the update.
+  // A conflicting hand edit is refused and nothing is written.
+  const previous = normalizePost(post, 0);
+  const slideSync = syncSlideFieldsForEdit({
+    previous,
+    next: {
+      format: body.format ?? previous.format,
+      contentStructure: body.contentStructure ?? previous.contentStructure,
+      visualDirection: body.visualDirection ?? previous.visualDirection,
+      imageText: body.imageText ?? previous.imageText,
+      outputImageTextRequirements: body.outputImageTextRequirements ?? previous.outputImageTextRequirements,
+      outputImageTextRequirementsStructured: body.outputImageTextRequirementsStructured ?? previous.outputImageTextRequirementsStructured,
+    },
+  });
+  if (slideSync.kind === "conflict") {
+    return NextResponse.json({ success: false, code: "SLIDE_SYNC_CONFLICT", error: slideSync.error }, { status: 409 });
+  }
+  if (slideSync.kind === "synced") {
+    body = { ...body, ...slideSync.fields };
   }
 
   // Normalize hashtags: accept array or space-separated string
@@ -81,9 +111,7 @@ export async function PATCH(request, { params }) {
   };
 
   try {
-    const post = await prisma.calendarPost.update({
-      where: { id },
-      data: {
+    const data = {
         // postNumber is owned by the reorder endpoint (PATCH /api/calendars/[id]/posts/reorder);
         // an edit form holding a stale number must never overwrite the calendar's order.
         date:       body.date ? new Date(body.date) : null,
@@ -103,10 +131,32 @@ export async function PATCH(request, { params }) {
         referenceLink:           body.referenceLink            ?? undefined,
         status:                  body.status ? body.status.toLowerCase() : undefined,
         postData:                JSON.stringify(meta),
-      },
-    });
+    };
 
-    return NextResponse.json({ success: true, post });
+    if (slideSync.kind !== "synced") {
+      const updated = await prisma.calendarPost.update({ where: { id }, data });
+      return NextResponse.json({ success: true, post: updated });
+    }
+
+    // Slide count changed: update + detach old-layout outputs atomically.
+    const { updated, staleOutputs } = await prisma.$transaction(async (tx) => {
+      const row = await tx.calendarPost.update({ where: { id }, data });
+      const detached = await detachSlideSpecificOutputs(tx, {
+        postId: id,
+        brandId: post.calendar.brandId,
+        previousSlideCount: slideSync.summary.previousCount,
+        newSlideCount: slideSync.summary.newCount,
+      });
+      return { updated: row, staleOutputs: detached };
+    });
+    return NextResponse.json({
+      success: true,
+      post: updated,
+      syncedFields: { ...slideSync.fields },
+      slideSync: { ...slideSync.summary, message: describeSlideSync(slideSync.summary) },
+      staleOutputs,
+      staleOutputsMessage: describeStaleOutputs(staleOutputs),
+    });
   } catch (err) {
     console.error("[CalendarPost PATCH] Error:", err.message);
     return NextResponse.json(

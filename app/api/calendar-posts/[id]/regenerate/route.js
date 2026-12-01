@@ -7,21 +7,17 @@ import { resolveCalendarAttachmentContext } from "@/lib/calendar-attachment-cont
 import { getRelevantBrandKnowledge, knowledgePurposeForScope, buildPostKnowledgeQuery, withKnowledgeBlock } from "@/lib/brand-knowledge";
 import { normalizeLanguageCode } from "@/lib/content-language";
 import { MAX_ATTACHMENT_FILES } from "@/lib/calendar-attachment-utils";
-import { validateSlideCountRequest, buildSlideCountChangeFields } from "@/lib/calendar-slide-count";
+import { validateSlideCountRequest } from "@/lib/calendar-slide-count";
 import { detachSlideSpecificOutputs, describeStaleOutputs } from "@/lib/calendar-slide-staleness";
+import { runValidatedRegeneration, resolveCustomInstructionSlideChange } from "@/lib/calendar-slide-regeneration";
 import {
-  validateOutputImageTextRequirements,
-  buildFallbackOutputImageTextRequirements,
-  normalizeOutputImageTextRequirementsStructured,
   formatOutputImageTextRequirementsForDisplay,
   mergeHashtagsIntoCaption,
   preserveHashtagsInCaption,
 } from "@/lib/calendar-post-utils";
 import {
   SCOPE_FIELDS,
-  applyScopedPostRegeneration,
   instructionRequestsMainAngleChange,
-  parseAiJson,
   buildBrandSummary,
   buildCustomInstructionUserInput,
   buildImageTextOnlyUserInput,
@@ -259,6 +255,23 @@ export async function POST(request, { params }) {
         return NextResponse.json({ success: false, error: slideCountRequest.error }, { status: 400 });
       }
     }
+
+    // A Custom Instruction that explicitly asks for a number of slides runs
+    // through the validated slide-count workflow; any other Custom Instruction
+    // keeps the carousel's slide count (lib/calendar-slide-regeneration.js).
+    let effectiveScope = scope;
+    let scopeNotice = null;
+    if (scope === "custom_instruction") {
+      const slideChange = resolveCustomInstructionSlideChange(current, customInstruction);
+      if (slideChange.kind === "invalid") {
+        return NextResponse.json({ success: false, error: slideChange.error }, { status: 400 });
+      }
+      if (slideChange.kind === "change") {
+        effectiveScope = "change_slide_count";
+        slideCountRequest = slideChange.request;
+        scopeNotice = slideChange.notice;
+      }
+    }
     const brandSummary = buildBrandSummary(identity, brand);
 
     // ── Build AI prompt ───────────────────────────────────────────────────────
@@ -288,13 +301,13 @@ export async function POST(request, { params }) {
 
     let userInput;
 
-    if (scope === "custom_instruction") {
+    if (effectiveScope === "custom_instruction") {
       userInput = buildCustomInstructionUserInput({
         ...promptContext,
         customInstruction,
         allowMainAngleChange,
       });
-    } else if (scope === "image_text_only") {
+    } else if (effectiveScope === "image_text_only") {
       // Normalize: accept new array guidedReasons or fall back to legacy string guidedReason
       userInput = buildImageTextOnlyUserInput({
         ...promptContext,
@@ -304,12 +317,12 @@ export async function POST(request, { params }) {
         guidedFeatures,
         imageTextInstruction,
       });
-    } else if (scope === "enrich_post") {
+    } else if (effectiveScope === "enrich_post") {
       userInput = buildEnrichPostUserInput({
         ...promptContext,
         enrichmentInstruction,
       });
-    } else if (scope === "change_slide_count") {
+    } else if (effectiveScope === "change_slide_count") {
       userInput = buildChangeSlideCountUserInput({
         ...promptContext,
         currentCount: slideCountRequest.currentCount,
@@ -323,34 +336,31 @@ export async function POST(request, { params }) {
       });
     }
  
-     // ── Call AI ───────────────────────────────────────────────────────────────
-    let aiResult;
-    try {
-      aiResult = await generateWithPromptTemplate({
+    // ── Call AI with validation (one targeted retry) ──────────────────────
+    // Parsing, slide-count agreement, the change_slide_count contract and the
+    // on-image text safety net are shared with the pre-save route.
+    const run = await runValidatedRegeneration({
+      scope: effectiveScope,
+      current,
+      userInput,
+      generate: async (input) => generateWithPromptTemplate({
         templateSlug: await ensurePostRegenerationTemplate(),
         variables: {},
-        userInput,
+        userInput: input,
         maxTokens: 8192,
-      });
-    } catch (aiErr) {
+      }),
+      slideCountRequest,
+      allowMainAngleChange,
+      contentLanguage,
+      logPrefix: "[PostRegenerate]",
+    });
+    if (!run.ok) {
       return NextResponse.json({
         success: false,
-        error: "AI generation failed. Please try again.",
-        details: aiErr.message,
-      }, { status: 500 });
-    }
-
-    let aiPost;
-    try {
-      const raw = aiResult.raw ?? (typeof aiResult.content === "string" ? aiResult.content : JSON.stringify(aiResult.content));
-      const parsed = parseAiJson(raw);
-      aiPost = Array.isArray(parsed) ? parsed[0] : parsed;
-    } catch (parseErr) {
-      return NextResponse.json({
-        success: false,
-        error: "AI could not regenerate this post. Please try again.",
-        details: parseErr.message,
-      }, { status: 500 });
+        ...(run.code ? { code: run.code } : {}),
+        error: run.error,
+        details: run.details,
+      }, { status: run.status });
     }
 
     // ── Slide-count change: all-or-nothing, only the slide-based fields ───────
@@ -358,22 +368,8 @@ export async function POST(request, { params }) {
     // video fields are never read from the AI result or rewritten: the update
     // below carries the five slide fields and a postData that is the stored
     // postData plus those same fields.
-    if (scope === "change_slide_count") {
-      const result = buildSlideCountChangeFields({
-        aiPost,
-        targetCount: slideCountRequest.targetCount,
-        currentCount: slideCountRequest.currentCount,
-        instruction: slideCountRequest.instruction,
-        current,
-      });
-      if (!result.ok) {
-        console.log("[PostRegenerate] change_slide_count rejected:", result.error);
-        return NextResponse.json({
-          success: false,
-          error: `${result.error} The post was not changed. Please try again.`,
-          details: result.details ?? result.error,
-        }, { status: 422 });
-      }
+    if (run.kind === "slide_change") {
+      const result = run.result;
       const { fields } = result;
       const newMeta = {
         ...meta,
@@ -400,11 +396,12 @@ export async function POST(request, { params }) {
         });
         return { updated: row, staleOutputs: detached };
       });
-      console.log("[PostRegenerate] Saved post id:", updated.id, "scope:", scope, "slides:", slideCountRequest.targetCount, "detached:", JSON.stringify(staleOutputs));
+      console.log("[PostRegenerate] Saved post id:", updated.id, "scope:", scope, "applied as:", effectiveScope, "slides:", slideCountRequest.targetCount, "attempts:", run.attempts, "detached:", JSON.stringify(staleOutputs));
       return NextResponse.json({
         success: true,
         post: { ...updated, postData: undefined, ...meta, ...fields },
         scope,
+        ...(effectiveScope !== scope ? { appliedAs: effectiveScope, notice: scopeNotice } : {}),
         slideCount: slideCountRequest.targetCount,
         sourceMapping: result.sourceMapping,
         staleOutputs,
@@ -412,49 +409,9 @@ export async function POST(request, { params }) {
       });
     }
 
-    // ── Apply allowed fields from AI output ───────────────────────────────────
-    const merged = applyScopedPostRegeneration(current, aiPost, scope, { allowMainAngleChange });
-
-    // ── Validate / fall back for outputImageTextRequirements ──────────────────
-    // Enrichment is a text-only operation: the post's on-image text is part of
-    // the visual work it must preserve, so it is carried through untouched —
-    // no re-normalization, no validation, no fallback rebuild, which would
-    // otherwise rewrite image text the user never asked to change.
-    if (scope !== "enrich_post") {
-      // Same safety net as initial generation: normalize whatever the AI (or the
-      // carried-over original) produced, validate it against the post's own
-      // contentStructure/format, and fall back to a derived structured object if
-      // it's empty, incomplete, mismatched in slide count, or duplicated. The
-      // clean display string is then derived from the final structured object —
-      // never asked from the AI redundantly — so the two can never disagree.
-      const candidateStructured =
-        normalizeOutputImageTextRequirementsStructured(merged.outputImageTextRequirementsStructured) ||
-        normalizeOutputImageTextRequirementsStructured(merged.outputImageTextRequirements);
-
-      const oitrCheck = validateOutputImageTextRequirements({
-        format: merged.format,
-        contentStructure: merged.contentStructure,
-        outputImageTextRequirementsStructured: candidateStructured,
-        outputImageTextRequirements: null,
-      });
-
-      let finalOitrStructured = candidateStructured;
-      if (!oitrCheck.valid) {
-        console.log(`[PostRegenerate] outputImageTextRequirements validation failed (${oitrCheck.reason}), applying fallback`);
-        finalOitrStructured = buildFallbackOutputImageTextRequirements({
-          format: merged.format,
-          contentStructure: merged.contentStructure,
-          hookTitle: merged.hookTitle,
-          coreMessage: merged.coreMessage,
-          mainAngle: merged.mainAngle,
-          caption: merged.caption,
-        }, { contentLanguage });
-      }
-      merged.outputImageTextRequirementsStructured = finalOitrStructured;
-      merged.outputImageTextRequirements = formatOutputImageTextRequirementsForDisplay(finalOitrStructured) || "";
-      // Keep the displayed Image Text column in sync with regenerated OITR.
-      merged.imageText = merged.outputImageTextRequirements;
-    }
+    const merged = run.merged;
+    // Keep the displayed Image Text column in sync with regenerated OITR.
+    if (scope !== "enrich_post") merged.imageText = merged.outputImageTextRequirements;
 
     // ── Prepare DB update ─────────────────────────────────────────────────────
     // Only scopes that actually regenerate caption/hashtags run the merge —

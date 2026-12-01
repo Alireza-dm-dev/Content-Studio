@@ -200,7 +200,7 @@ test("Instagram post with 1:1 preset (Clean Social Ad) defaults to 4:5", async (
 
 test("Instagram carousel slide defaults to 4:5", async () => {
   const data = await callImageRoute({
-    platform: "Instagram", post: { format: "Carousel" },
+    platform: "Instagram", post: { format: "Carousel", contentStructure: "Slide 1: Hook\nSlide 2: Tip\nSlide 3: CTA" },
     body: { carouselMode: "exact_slide", carouselSlideNumber: 2 },
   });
   assert.equal(data.success, true);

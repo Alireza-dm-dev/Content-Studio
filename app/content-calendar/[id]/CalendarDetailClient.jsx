@@ -23,7 +23,7 @@ import ImagePromptModal from "@/components/ImagePromptModal";
 import VideoStoryboardModal from "@/components/VideoStoryboardModal";
 import ExportCalendarModal from "@/components/ExportCalendarModal";
 import { SlideCountRegenForm } from "@/components/SlideCountRegenForm";
-import { getPostSlideCount, isCarouselFormat, validateSlideCountRequest } from "@/lib/calendar-slide-count";
+import { getPostSlideCount, isCarouselFormat, validateSlideCountRequest, inspectCarouselSlides } from "@/lib/calendar-slide-count";
 import { ReferenceFileUpload } from "@/components/ReferenceFileUpload";
 
 // ─── Cell value renderer (shared) ─────────────────────────────────────────────
@@ -304,6 +304,8 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
   const slidePost = allPosts?.find(p => p.id === postId) || null;
   const canChangeSlideCount = isCarouselFormat(slidePost?.format);
   const currentSlideCount = getPostSlideCount(slidePost);
+  // Read-only: legacy carousels whose fields disagree are reported, never auto-repaired.
+  const slideConsistency = inspectCarouselSlides(slidePost ? normalizePost(slidePost, 0) : null);
   const slideCountCheck = scope === "change_slide_count"
     ? validateSlideCountRequest(slidePost, newSlideCount, slideCountInstruction)
     : null;
@@ -388,6 +390,8 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
       if (!data.success) throw new Error(data.error ?? "Regeneration failed.");
       onUpdate(postId, data.post);
       setSummary(buildSummaryText(scope, customInstruction));
+      // A Custom Instruction asking for a slide count runs the slide-count workflow.
+      if (data.notice) toast.info(data.notice);
       // Only reported when the server actually detached previously generated outputs.
       if (data.staleOutputsMessage) {
         toast.info(`Slide structure updated. ${data.staleOutputsMessage}`);
@@ -405,6 +409,11 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
       <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary" />AI Regenerate Post
       </p>
+      {slideConsistency.isCarousel && !slideConsistency.consistent && (
+        <p className="text-xs text-amber-600" role="status">
+          This carousel&apos;s slide fields disagree: {slideConsistency.issues.join(" ")} Regeneration targets the Content Structure count ({slideConsistency.structureCount || "unknown"}); nothing is changed until you regenerate or edit.
+        </p>
+      )}
 
       {/* Scope options */}
       <div className="flex gap-2 flex-wrap">
@@ -753,15 +762,26 @@ function CalendarTable({ posts, view, calendarId, brandId, onUpdate, onDelete, o
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(draft),
       });
-      if (!res.ok) throw new Error();
+      let data = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (!res.ok || data?.success === false) {
+        // A slide-count conflict keeps the editor open so the user can fix it.
+        throw new Error(data?.error || "Failed to save.");
+      }
       // postNumber belongs to the reorder endpoint; never write the draft's (possibly stale) copy back.
       const { postNumber: _ignoredPostNumber, ...editedFields } = draft;
-      onUpdate(editingId, editedFields);
+      // When the slide count changed, the server synced the other slide fields.
+      onUpdate(editingId, { ...editedFields, ...(data?.syncedFields ?? {}) });
       setEditingId(null);
       setDraft(null);
-      toast.success("Post updated.");
-    } catch {
-      toast.error("Failed to save.");
+      if (data?.slideSync?.message) {
+        toast.success(`Post updated. ${data.slideSync.message}`);
+        if (data.staleOutputsMessage) toast.info(data.staleOutputsMessage);
+      } else {
+        toast.success("Post updated.");
+      }
+    } catch (err) {
+      toast.error(err?.message || "Failed to save.");
     } finally {
       setSaving(false);
     }
