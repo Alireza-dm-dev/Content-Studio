@@ -108,6 +108,8 @@ export async function PATCH(request, { params }) {
     aperture:       body.aperture       ?? null,
     visualMood:     body.visualMood     ?? null,
     textOnVideo:    body.textOnVideo    ?? null,
+    // Product Introduction provenance is not editable; keep it across edits.
+    ...(existingMeta.productIntroduction ? { productIntroduction: existingMeta.productIntroduction } : {}),
   };
 
   try {

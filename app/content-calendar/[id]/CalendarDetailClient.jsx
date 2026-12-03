@@ -25,6 +25,7 @@ import ExportCalendarModal from "@/components/ExportCalendarModal";
 import { SlideCountRegenForm } from "@/components/SlideCountRegenForm";
 import { getPostSlideCount, isCarouselFormat, validateSlideCountRequest, inspectCarouselSlides } from "@/lib/calendar-slide-count";
 import { ReferenceFileUpload } from "@/components/ReferenceFileUpload";
+import { ProductIntroductionForm, ProductAnalysisReport, PRODUCT_INTRODUCTION_OPTION } from "@/components/ProductIntroductionForm";
 
 // ─── Cell value renderer (shared) ─────────────────────────────────────────────
 
@@ -216,6 +217,7 @@ const REGEN_OPTIONS = [
     label: "Image Text only",
     desc: "Regenerate on-image text based on this post's content",
   },
+  PRODUCT_INTRODUCTION_OPTION,
 ];
 
 function buildSummaryText(scope, customInstruction) {
@@ -226,6 +228,7 @@ function buildSummaryText(scope, customInstruction) {
     case "entire_post":        return "Content, visuals, Image Text, and video production fields were regenerated.";
     case "change_slide_count": return "The slide structure was changed. Content structure, per-slide visual notes, and Image Text were updated; caption, hashtags, hook, format, and video fields were preserved.";
     case "enrich_post":        return "The hook, core message, and caption were enriched. Visuals, Image Text, hashtags, and video fields were preserved.";
+    case "product_introduction": return "The post was rewritten to introduce the product: title, content idea, structure, visual direction, Image Text, caption, CTA and hashtags. Platform, format, date, post number, status and Main Angle were preserved.";
     case "custom_instruction": {
       const instr = (customInstruction || "").trim();
       const preview = instr.slice(0, 120);
@@ -255,6 +258,11 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
   const [loadingPostReferences, setLoadingPostReferences] = useState(false);
   const [postReferenceError, setPostReferenceError] = useState(null);
   const [retryKey, setRetryKey] = useState(0);
+  const [productUrl, setProductUrl] = useState("");
+  const [productInstruction, setProductInstruction] = useState("");
+  const [productAnalysis, setProductAnalysis] = useState(null);
+  // Set only after the server warned that the sources describe different products.
+  const [productSourceChoice, setProductSourceChoice] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -298,6 +306,8 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
     setSlideCountInstruction("");
     setApplyToAllPosts(false);
     setSummary(null);
+    setProductAnalysis(null);
+    setProductSourceChoice("");
   }
 
   // Slide count only exists for carousels (static/video posts are a single image/clip).
@@ -313,6 +323,8 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
   // Stay quiet until the user has typed a number; then explain why it is rejected.
   const slideCountMessage = slideCountBlocked && String(newSlideCount).trim() !== "" ? slideCountCheck.error : "";
   const visibleRegenOptions = REGEN_OPTIONS.filter(opt => opt.value !== "change_slide_count" || canChangeSlideCount);
+  // Product Introduction needs a product page URL or a post reference file.
+  const productIntroBlocked = scope === "product_introduction" && !productUrl.trim() && postReferenceAttachments.length === 0;
 
   async function handleRegenerate() {
     if (scope === "custom_instruction") {
@@ -324,6 +336,7 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
     }
 
     if (scope === "change_slide_count" && slideCountBlocked) return;
+    if (productIntroBlocked) return;
 
     if (applyToAllPosts && allPosts?.length) {
       setLoading(true);
@@ -380,6 +393,7 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
           ...(scope === "image_text_only" && { guidedReasons, guidedFeatures, imageTextInstruction }),
           ...(scope === "enrich_post" && { enrichmentInstruction: enrichmentInstruction.trim() }),
           ...(scope === "change_slide_count" && { newSlideCount: Number(newSlideCount), slideCountInstruction: slideCountInstruction.trim() }),
+          ...(scope === "product_introduction" && { productUrl: productUrl.trim(), productInstruction: productInstruction.trim(), productSourceChoice }),
         }),
       });
       const text = await res.text();
@@ -387,6 +401,8 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
       try { data = JSON.parse(text); }
       catch { throw new Error("Server returned invalid JSON."); }
 
+      // Shown on success and on failure, so missing product facts stay visible.
+      if (scope === "product_introduction") setProductAnalysis(data.productAnalysis ?? null);
       if (!data.success) throw new Error(data.error ?? "Regeneration failed.");
       onUpdate(postId, data.post);
       setSummary(buildSummaryText(scope, customInstruction));
@@ -394,7 +410,7 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
       if (data.notice) toast.info(data.notice);
       // Only reported when the server actually detached previously generated outputs.
       if (data.staleOutputsMessage) {
-        toast.info(`Slide structure updated. ${data.staleOutputsMessage}`);
+        toast.info(scope === "product_introduction" ? data.staleOutputsMessage : `Slide structure updated. ${data.staleOutputsMessage}`);
       }
     } catch (err) {
       console.error("[Regenerate]", err);
@@ -569,6 +585,16 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
         </div>
       )}
 
+      {scope === "product_introduction" && (
+        <ProductIntroductionForm
+          productUrl={productUrl}
+          onProductUrlChange={(value) => { setProductUrl(value); setProductSourceChoice(""); setProductAnalysis(null); }}
+          productInstruction={productInstruction}
+          onProductInstructionChange={setProductInstruction}
+          disabled={loading}
+        />
+      )}
+
       {/* Apply to all / progress */}
       {(scope === "custom_instruction" || scope === "image_text_only") && (
         <label className={`flex items-center gap-2 cursor-pointer${loading ? " opacity-60 cursor-not-allowed" : ""}`}>
@@ -619,13 +645,16 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
             attachments={postReferenceAttachments}
             onAttachmentsChange={setPostReferenceAttachments}
             allowRemove={false}
+            acceptImages
             disabled={loading || loadingPostReferences}
             maxFiles={5}
             title="Post-specific reference files"
-            description="Upload supporting files for this post's AI regeneration. These temporary references apply only to this saved post. Calendar-level references are also used automatically."
+            description="Upload supporting files or product images for this post's AI regeneration. Images are analysed by AI vision. These temporary references apply only to this saved post. Calendar-level references are also used automatically."
           />
         )}
       </div>
+
+      {scope === "product_introduction" && <ProductAnalysisReport analysis={productAnalysis} sourceChoice={productSourceChoice} onChooseSource={setProductSourceChoice} />}
 
       {/* Actions / summary */}
       {summary ? (
@@ -640,13 +669,13 @@ function RegeneratePanel({ postId, calendarId, brandId, onDone, onCancel, allPos
         </div>
       ) : (
         <div className="flex gap-2">
-          <button type="button" onClick={handleRegenerate} disabled={loading || slideCountBlocked}
+          <button type="button" onClick={handleRegenerate} disabled={loading || slideCountBlocked || productIntroBlocked}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-60">
             {loading
-              ? <><Loader2 className="w-3 h-3 animate-spin" />{scope === "enrich_post" ? "Enriching…" : scope === "change_slide_count" ? "Restructuring…" : "Regenerating…"}</>
+              ? <><Loader2 className="w-3 h-3 animate-spin" />{scope === "enrich_post" ? "Enriching…" : scope === "change_slide_count" ? "Restructuring…" : scope === "product_introduction" ? "Analysing product…" : "Regenerating…"}</>
               : applyToAllPosts
                 ? <><Sparkles className="w-3 h-3" />Regenerate All Posts</>
-                : <><Sparkles className="w-3 h-3" />{scope === "enrich_post" ? "Enrich Post" : scope === "change_slide_count" ? "Change Slides" : "Regenerate Post"}</>}
+                : <><Sparkles className="w-3 h-3" />{scope === "enrich_post" ? "Enrich Post" : scope === "change_slide_count" ? "Change Slides" : scope === "product_introduction" ? "Introduce Product" : "Regenerate Post"}</>}
           </button>
           <button type="button" onClick={onCancel} disabled={loading}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-border text-muted-foreground hover:text-foreground disabled:opacity-60">

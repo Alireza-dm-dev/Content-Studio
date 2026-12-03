@@ -25,6 +25,13 @@ import {
 } from "@/lib/calendar-regeneration-prompt";
 import { validateSlideCountRequest } from "@/lib/calendar-slide-count";
 import { runValidatedRegeneration, resolveCustomInstructionSlideChange } from "@/lib/calendar-slide-regeneration";
+import { MAX_ATTACHMENT_FILES } from "@/lib/calendar-attachment-utils";
+import { isValidDraftPostId } from "@/lib/calendar-draft-references";
+import {
+  PRODUCT_INTRODUCTION_SCOPE,
+  validateProductIntroductionRequest,
+  prepareProductIntroduction,
+} from "@/lib/product-introduction";
 
 // ── Scope validation ──────────────────────────────────────────────────────────
 // Scope → allowed updatable fields, merge policy, and all prompt assembly live
@@ -56,7 +63,7 @@ export async function POST(request) {
     }
 
     // ── 3. Validate required fields ──────────────────────────────────────────
-    const { post, brandId, calendarContext, scope = "visual_only", customInstruction, guidedReason, guidedReasons, guidedFeatures, imageTextInstruction, enrichmentInstruction, newSlideCount, slideCountInstruction, attachmentIds } = body;
+    const { post, brandId, calendarContext, scope = "visual_only", customInstruction, guidedReason, guidedReasons, guidedFeatures, imageTextInstruction, enrichmentInstruction, newSlideCount, slideCountInstruction, attachmentIds, postAttachmentIds, productUrl, productInstruction, productSourceChoice } = body;
 
     if (!post || typeof post !== "object") {
       return NextResponse.json(
@@ -78,10 +85,27 @@ export async function POST(request) {
     }
 
     // ── 5. Resolve calendar attachment context (creation mode) ───────────────
+    // Post-specific references uploaded in this post's regenerate panel come
+    // first (same priority as saved posts); calendar references fill the rest.
+    if (postAttachmentIds !== undefined && postAttachmentIds !== null
+      && (!Array.isArray(postAttachmentIds) || postAttachmentIds.length > MAX_ATTACHMENT_FILES
+        || postAttachmentIds.some((v) => typeof v !== "string" || !v.trim()))) {
+      return NextResponse.json({ success: false, error: "Invalid attachment IDs" }, { status: 400 });
+    }
+    const postRefIds = Array.isArray(postAttachmentIds) ? [...new Set(postAttachmentIds.map((v) => v.trim()))] : [];
+    const contextAttachmentIds = postRefIds.length
+      ? [...new Set([...postRefIds, ...(Array.isArray(attachmentIds) ? attachmentIds : [])])].slice(0, MAX_ATTACHMENT_FILES)
+      : attachmentIds;
+    // The unsaved post's own files are bound to its draft id and uploader.
+    if (postRefIds.length && !isValidDraftPostId(post.draftPostId)) {
+      return NextResponse.json({ success: false, error: "This post has no valid draft identifier for its reference files." }, { status: 400 });
+    }
+    const draftReference = postRefIds.length ? { draftPostId: post.draftPostId, userId: user.id } : null;
     const attachmentContext = await resolveCalendarAttachmentContext({
-      attachmentIds,
+      attachmentIds: contextAttachmentIds,
       brandId,
       mode: "creation",
+      draftReference,
     });
 
     if (!attachmentContext.ok) {
@@ -104,6 +128,28 @@ export async function POST(request) {
           { success: false, error: "Please write what you want AI to change." },
           { status: 400 }
         );
+      }
+    }
+
+    // Every id sent as a post reference must really be one of this draft's files.
+    if (postRefIds.some((id) => !attachmentContext.attachments?.some((a) => a.id === id && a.isDraftReference))) {
+      return NextResponse.json({ success: false, error: "Attachment not found" }, { status: 404 });
+    }
+
+    const isProductIntro = scope === PRODUCT_INTRODUCTION_SCOPE;
+    let productRequest = null;
+    const postReferences = (attachmentContext.attachments || []).filter((a) => a.isDraftReference);
+    if (isProductIntro) {
+      productRequest = validateProductIntroductionRequest({ productUrl, productInstruction, productSourceChoice });
+      if (!productRequest.ok) {
+        return NextResponse.json({ success: false, code: "INVALID_PRODUCT_URL", error: productRequest.error }, { status: 400 });
+      }
+      if (!productRequest.url && postReferences.length === 0) {
+        return NextResponse.json({
+          success: false,
+          code: "PRODUCT_INFO_REQUIRED",
+          error: "Add the product page URL, or upload product images or documents for this post, before running Product Introduction.",
+        }, { status: 400 });
       }
     }
 
@@ -157,12 +203,11 @@ export async function POST(request) {
       purpose: knowledgePurposeForScope(scope),
       query: buildPostKnowledgeQuery(current, customInstruction, enrichmentInstruction, imageTextInstruction, slideCountInstruction),
     });
-    const attachmentBlock = withKnowledgeBlock(
+    const attachmentBlockFor = (block) => withKnowledgeBlock(
       knowledge.block,
-      attachmentContext.block
-        ? `\n=== INTERPRETED UPLOADED REFERENCE MATERIAL ===\n${attachmentContext.block}`
-        : null,
+      block ? `\n=== INTERPRETED UPLOADED REFERENCE MATERIAL ===\n${block}` : null,
     );
+    const attachmentBlock = attachmentBlockFor(attachmentContext.block);
 
     // Main Angle may change only on an explicit Custom Instruction request.
     const allowMainAngleChange = scope === "custom_instruction" && instructionRequestsMainAngleChange(customInstruction);
@@ -177,8 +222,29 @@ export async function POST(request) {
     };
 
     let userInput;
+    let productAnalysis = null;
 
-    if (effectiveScope === "custom_instruction") {
+    if (effectiveScope === PRODUCT_INTRODUCTION_SCOPE) {
+      // Page analysis, evidence rules and prompt (lib/product-introduction.js).
+      const prepared = await prepareProductIntroduction({
+        request: productRequest,
+        attachments: attachmentContext.attachments || [],
+        promptContext,
+        attachmentBlockFor,
+        resolveAttachments: (ids) => resolveCalendarAttachmentContext({ attachmentIds: ids, brandId, mode: "creation", draftReference }),
+        isPostReference: (a) => a.isDraftReference,
+      });
+      productAnalysis = prepared.productAnalysis;
+      if (!prepared.ok) {
+        return NextResponse.json({
+          success: false,
+          ...(prepared.code ? { code: prepared.code } : {}),
+          error: prepared.error,
+          productAnalysis,
+        }, { status: prepared.status });
+      }
+      userInput = prepared.userInput;
+    } else if (effectiveScope === "custom_instruction") {
       userInput = buildCustomInstructionUserInput({
         ...promptContext,
         customInstruction,
@@ -235,6 +301,7 @@ export async function POST(request) {
         ...(run.code ? { code: run.code } : {}),
         error: run.error,
         details: run.details,
+        ...(productAnalysis ? { productAnalysis } : {}),
       }, { status: run.status });
     }
 
@@ -296,6 +363,10 @@ export async function POST(request) {
 
     // ── Return regenerated post — no DB write ─────────────────────────────────
     console.log("[RegeneratePost] Done. scope:", scope, "postNumber:", merged.postNumber);
+    if (isProductIntro) {
+      merged.productIntroduction = productAnalysis.source;
+      return NextResponse.json({ success: true, post: merged, scope, productAnalysis });
+    }
     return NextResponse.json({ success: true, post: merged, scope });
 
   } catch (err) {

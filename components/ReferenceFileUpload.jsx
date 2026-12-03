@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, useRef, useId } from "react";
+import { useState, useRef, useId, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Loader2, Upload, X, AlertCircle, FileText, Clock } from "lucide-react";
+import { Loader2, Upload, X, AlertCircle, FileText, Clock, Image as ImageIcon } from "lucide-react";
 
 const ACCEPTED_EXTENSIONS = ".txt,.md,.markdown,.csv,.json,.pdf,.docx";
+// Post-specific reference files may also be product images; the server checks
+// the real bytes and dimensions and interprets them with a vision model.
+const IMAGE_EXTENSIONS = ".jpg,.jpeg,.png,.webp";
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_FILES_DEFAULT = 5;
 
@@ -14,12 +17,12 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function isSupportedFile(file) {
+function isSupportedFile(file, accepted) {
   const name = file.name.toLowerCase();
   if (name.endsWith(".doc")) {
     return "legacy_doc";
   }
-  return ACCEPTED_EXTENSIONS.split(",").some(ext => name.endsWith(ext));
+  return accepted.split(",").some(ext => name.endsWith(ext));
 }
 
 function StatusBadge({ status }) {
@@ -48,11 +51,20 @@ function ReferenceFileUpload({
   calendarId = null,
   calendarPostId = null,
   allowRemove = true,
+  acceptImages = false,
+  draftPostId = null,
+  // When given, finished uploads are reported one by one (for a parent that
+  // appends to its own latest list) instead of through onAttachmentsChange.
+  onAttachmentAdded = null,
 }) {
+  const accepted = acceptImages ? `${ACCEPTED_EXTENSIONS},${IMAGE_EXTENSIONS}` : ACCEPTED_EXTENSIONS;
   const [uploads, setUploads] = useState([]);
   const [dropActive, setDropActive] = useState(false);
   const [globalError, setGlobalError] = useState(null);
   const fileInputRef = useRef(null);
+  // Parallel uploads finish one by one; each must append to the latest list.
+  const attachmentsRef = useRef(attachments);
+  useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
   const inputId = useId();
 
   const hasActiveUploads = uploads.some(
@@ -107,7 +119,7 @@ function ReferenceFileUpload({
         errors.push(`"${file.name}" exceeds the 5 MB limit.`);
         continue;
       }
-      const supported = isSupportedFile(file);
+      const supported = isSupportedFile(file, accepted);
       if (supported === "legacy_doc") {
         errors.push(`"${file.name}" is a legacy .doc file. Save the document as .docx and upload it again.`);
         continue;
@@ -173,6 +185,8 @@ function ReferenceFileUpload({
       formData.append("calendarPostId", calendarPostId);
     }
 
+    if (draftPostId) formData.append("draftPostId", draftPostId);
+
     try {
       const res = await fetch(
         `/api/brands/${encodeURIComponent(brandId)}/attachments`,
@@ -202,7 +216,12 @@ function ReferenceFileUpload({
         return;
       }
 
-      onAttachmentsChange([...attachments, data.attachment]);
+      if (onAttachmentAdded) {
+        onAttachmentAdded(data.attachment);
+      } else {
+        attachmentsRef.current = [...attachmentsRef.current, data.attachment];
+        onAttachmentsChange(attachmentsRef.current);
+      }
       setUploads(prev => prev.filter(u => u.localId !== entry.localId));
     } catch {
       setUploads(prev =>
@@ -303,7 +322,7 @@ function ReferenceFileUpload({
             )}
           </p>
           <p className="text-xs text-muted-foreground">
-            Supported: .txt, .md, .csv, .json, .pdf, .docx
+            Supported: .txt, .md, .csv, .json, .pdf, .docx{acceptImages ? ", .jpg, .png, .webp" : ""}
           </p>
           <p className="text-xs text-muted-foreground">
             Up to {maxFiles} files, max 5 MB each
@@ -313,7 +332,7 @@ function ReferenceFileUpload({
             id={inputId}
             type="file"
             multiple
-            accept={ACCEPTED_EXTENSIONS}
+            accept={accepted}
             onChange={handleInputChange}
             className="hidden"
             disabled={cannotInteract}
@@ -369,7 +388,9 @@ function ReferenceFileUpload({
                 key={att.id}
                 className="flex items-start gap-3 border border-sketch-line bg-muted/10 px-[14px] py-3"
               >
-                <FileText className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
+                {att.kind === "image"
+                  ? <ImageIcon className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" aria-label="Image" />
+                  : <FileText className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />}
                 <div className="flex-1 min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-medium truncate">
@@ -377,6 +398,7 @@ function ReferenceFileUpload({
                     </span>
                     <span className="text-xs text-muted-foreground shrink-0">
                       {formatSize(att.sizeBytes)}
+                      {att.width && att.height ? ` · ${att.width}×${att.height}px` : ""}
                     </span>
                     {att.documentType && (
                       <span className="text-xs bg-muted px-1.5 py-0.5 rounded">

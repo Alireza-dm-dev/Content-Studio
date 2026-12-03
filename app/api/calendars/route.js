@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { normalizeOutputImageTextRequirementsStructured, formatOutputImageTextRequirementsForDisplay } from "@/lib/calendar-post-utils";
 import { getBrandCalendarAccess, getCurrentUser, getUserBrandIds } from "@/lib/auth";
+import { MAX_ATTACHMENT_FILES } from "@/lib/calendar-attachment-utils";
+import { collectDraftBindings, createCalendarWithDraftReferences } from "@/lib/calendar-draft-save";
 
 // ── Date helper ────────────────────────────────────────────────────────────────
 function parseDate(d) {
@@ -217,7 +219,11 @@ export async function POST(request) {
     console.log("[SaveCalendar] First Prisma post create data keys:", Object.keys(postCreateData[0]));
     checkpoint("POSTS_MAPPED");
 
-    const calendar = await prisma.contentCalendar.create({
+    // Reference files uploaded for unsaved posts follow their post.
+    const drafts = collectDraftBindings(posts, MAX_ATTACHMENT_FILES);
+    if (!drafts.ok) return NextResponse.json({ success: false, error: drafts.error }, { status: 400 });
+
+    const createArgs = {
       data: {
         title: title.trim(),
         platform: platform || null,
@@ -233,13 +239,23 @@ export async function POST(request) {
         },
       },
       include: { _count: { select: { posts: true } } },
-    });
+    };
+
+    let calendar;
+    let references = null;
+    if (drafts.bindings.length) {
+      const user = await getCurrentUser();
+      if (!user) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+      ({ calendar, references } = await createCalendarWithDraftReferences(prisma, createArgs, drafts.bindings, { brandId, userId: user.id }));
+    } else {
+      calendar = await prisma.contentCalendar.create(createArgs);
+    }
 
     console.log("[SaveCalendar] Saved id:", calendar.id, "| posts:", calendar._count.posts);
     checkpoint("CALENDAR_CREATED");
 
     return NextResponse.json(
-      { success: true, id: calendar.id, ...calendar, message: "Content calendar saved successfully." },
+      { success: true, id: calendar.id, ...calendar, ...(references ? { postReferences: references } : {}), message: "Content calendar saved successfully." },
       { status: 201 }
     );
 

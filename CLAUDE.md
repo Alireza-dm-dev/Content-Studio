@@ -102,6 +102,16 @@ Slide count is not stored: it is derived from Content Structure headings (`findS
 - Single-slide image prompts use `selectCarouselSlide` / `scopePostToSlide` so the AI only sees the selected slide.
 - Unverified browser / live-AI checks are tracked in `docs/PRE_DEPLOYMENT_CHECKS.md`.
 
+### Product Introduction and image references
+
+- `product_introduction` is a regular regeneration scope (`SCOPE_FIELDS`, same writable fields as `entire_post`); flow and prompt in `lib/product-introduction.js` (`prepareProductIntroduction`, shared by both routes), evidence rules in `lib/product-evidence.js`.
+- Evidence is split into confirmed (with supporting text), visual-only (appearance) and unavailable. Keywords or headings never confirm anything; a product name alone is insufficient (422). Conflicting products return 409 `PRODUCT_MISMATCH` until the user picks a source; nothing is merged. Saved posts write + detach image outputs in one transaction.
+- Post reference images (JPG/PNG/WebP) go through `lib/calendar-attachment-image.js`: byte format, header limits, container completeness, no animation, then a full `sharp` decode. Only a metadata-free re-encoded copy (`sanitizeImageForAI`: EXIF/GPS/XMP removed, orientation applied) is sent to the vision model; the stored original is untouched. Never send the uploaded buffer to a provider.
+- The five-per-post cap is enforced atomically by `createReferenceWithinLimit` (`lib/calendar-reference-limit.js`: insert, then count, in one transaction).
+- Unsaved posts: each has a `draftPostId`; its files use purpose `calendar_draft_post_reference:<draftPostId>` (`lib/calendar-draft-references.js`) and are usable only with that id by the uploader in that brand. `POST /api/calendars` re-links them to the created post (`lib/calendar-draft-save.js`).
+- The creation page owns the unsaved calendar (`lib/calendar-wizard-draft.js`), so step navigation keeps ids and references. Never copy references to another `draftPostId`; removed or replaced posts drop theirs. Deferred improvements are listed in `docs/ROADMAP.md`.
+- Every Prompt Library template created at runtime must also be listed in `prisma/seed.js` `TEMPLATES`: the seed deletes unlisted slugs.
+
 ### Settings
 
 App settings (e.g., `OPENAI_API_KEY`) are stored in the `Settings` table as key-value pairs via `/api/settings`. The `OPENAI_API_KEY` in `.env` is a fallback placeholder only.

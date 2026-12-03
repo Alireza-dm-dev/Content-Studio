@@ -11,6 +11,11 @@ import { validateSlideCountRequest } from "@/lib/calendar-slide-count";
 import { detachSlideSpecificOutputs, describeStaleOutputs } from "@/lib/calendar-slide-staleness";
 import { runValidatedRegeneration, resolveCustomInstructionSlideChange } from "@/lib/calendar-slide-regeneration";
 import {
+  PRODUCT_INTRODUCTION_SCOPE,
+  validateProductIntroductionRequest,
+  prepareProductIntroduction,
+} from "@/lib/product-introduction";
+import {
   formatOutputImageTextRequirementsForDisplay,
   mergeHashtagsIntoCaption,
   preserveHashtagsInCaption,
@@ -163,7 +168,7 @@ export async function POST(request, { params }) {
       );
     }
 
-    const { scope = "visual_only", brandId: bodyBrandId, calendarId, customInstruction, guidedReason, guidedReasons, guidedFeatures, imageTextInstruction, enrichmentInstruction, newSlideCount, slideCountInstruction, currentPost } = body;
+    const { scope = "visual_only", brandId: bodyBrandId, calendarId, customInstruction, guidedReason, guidedReasons, guidedFeatures, imageTextInstruction, enrichmentInstruction, newSlideCount, slideCountInstruction, currentPost, productUrl, productInstruction, productSourceChoice } = body;
 
     // ── 6. Reject context mismatches ─────────────────────────────────────
     if (bodyBrandId && bodyBrandId !== post.calendar.brandId) {
@@ -199,6 +204,25 @@ export async function POST(request, { params }) {
           { success: false, error: "Please write what you want AI to change." },
           { status: 400 }
         );
+      }
+    }
+
+    // Product Introduction: validate the URL before any network or AI call.
+    const isProductIntro = scope === PRODUCT_INTRODUCTION_SCOPE;
+    let productRequest = null;
+    // Post-specific references only (calendar-level files are general context).
+    const postReferences = (attachmentContext.attachments || []).filter((a) => a.calendarPostId === id);
+    if (isProductIntro) {
+      productRequest = validateProductIntroductionRequest({ productUrl, productInstruction, productSourceChoice });
+      if (!productRequest.ok) {
+        return NextResponse.json({ success: false, code: "INVALID_PRODUCT_URL", error: productRequest.error }, { status: 400 });
+      }
+      if (!productRequest.url && postReferences.length === 0) {
+        return NextResponse.json({
+          success: false,
+          code: "PRODUCT_INFO_REQUIRED",
+          error: "Add the product page URL, or upload product images or documents for this post, before running Product Introduction.",
+        }, { status: 400 });
       }
     }
 
@@ -280,12 +304,11 @@ export async function POST(request, { params }) {
       purpose: knowledgePurposeForScope(scope),
       query: buildPostKnowledgeQuery(current, customInstruction, enrichmentInstruction, imageTextInstruction, slideCountInstruction),
     });
-    const attachmentBlock = withKnowledgeBlock(
+    const attachmentBlockFor = (block) => withKnowledgeBlock(
       knowledge.block,
-      attachmentContext.block
-        ? `\n=== INTERPRETED UPLOADED REFERENCE MATERIAL ===\n${attachmentContext.block}`
-        : null,
+      block ? `\n=== INTERPRETED UPLOADED REFERENCE MATERIAL ===\n${block}` : null,
     );
+    const attachmentBlock = attachmentBlockFor(attachmentContext.block);
 
     // Main Angle may change only on an explicit Custom Instruction request.
     const allowMainAngleChange = scope === "custom_instruction" && instructionRequestsMainAngleChange(customInstruction);
@@ -300,8 +323,31 @@ export async function POST(request, { params }) {
     };
 
     let userInput;
+    let productAnalysis = null;
 
-    if (effectiveScope === "custom_instruction") {
+    if (effectiveScope === PRODUCT_INTRODUCTION_SCOPE) {
+      // Page analysis, evidence rules and prompt (lib/product-introduction.js).
+      const prepared = await prepareProductIntroduction({
+        request: productRequest,
+        attachments: attachmentContext.attachments || [],
+        promptContext,
+        attachmentBlockFor,
+        resolveAttachments: (ids) => resolveCalendarAttachmentContext({
+          attachmentIds: ids, brandId, mode: "post", calendarId: post.calendarId, calendarPostId: id,
+        }),
+        isPostReference: (a) => a.calendarPostId === id,
+      });
+      productAnalysis = prepared.productAnalysis;
+      if (!prepared.ok) {
+        return NextResponse.json({
+          success: false,
+          ...(prepared.code ? { code: prepared.code } : {}),
+          error: prepared.error,
+          productAnalysis,
+        }, { status: prepared.status });
+      }
+      userInput = prepared.userInput;
+    } else if (effectiveScope === "custom_instruction") {
       userInput = buildCustomInstructionUserInput({
         ...promptContext,
         customInstruction,
@@ -360,6 +406,7 @@ export async function POST(request, { params }) {
         ...(run.code ? { code: run.code } : {}),
         error: run.error,
         details: run.details,
+        ...(productAnalysis ? { productAnalysis } : {}),
       }, { status: run.status });
     }
 
@@ -483,6 +530,10 @@ export async function POST(request, { params }) {
       aperture:       merged.aperture       || null,
       visualMood:     merged.visualMood     || null,
       textOnVideo:    merged.textOnVideo    || null,
+      // Where the last Product Introduction got its facts (kept across later edits).
+      ...(isProductIntro
+        ? { productIntroduction: productAnalysis.source }
+        : merged.productIntroduction ? { productIntroduction: merged.productIntroduction } : {}),
     };
 
     const dbData = {
@@ -499,6 +550,31 @@ export async function POST(request, { params }) {
     // custom_instruction may change format — update the dedicated DB column
     if (scope === "custom_instruction" && merged.format) {
       dbData.format = merged.format;
+    }
+
+    if (isProductIntro) {
+      // The post now shows a different subject: the update and the detaching
+      // of image outputs made for the old version commit together or not at all.
+      const { updated, staleOutputs } = await prisma.$transaction(async (tx) => {
+        const row = await tx.calendarPost.update({ where: { id }, data: dbData });
+        const detached = await detachSlideSpecificOutputs(tx, {
+          postId: id,
+          brandId: post.calendar.brandId,
+          previousSlideCount: null,
+          newSlideCount: null,
+          reason: PRODUCT_INTRODUCTION_SCOPE,
+        });
+        return { updated: row, staleOutputs: detached };
+      });
+      console.log("[PostRegenerate] Saved post id:", updated.id, "scope:", scope, "basis:", productAnalysis.basis, "attempts:", run.attempts, "detached:", JSON.stringify(staleOutputs));
+      return NextResponse.json({
+        success: true,
+        post: { ...updated, postData: undefined, ...newMeta, format: updated.format },
+        scope,
+        productAnalysis,
+        staleOutputs,
+        staleOutputsMessage: describeStaleOutputs(staleOutputs, { reason: PRODUCT_INTRODUCTION_SCOPE }),
+      });
     }
 
     const updated = await prisma.calendarPost.update({ where: { id }, data: dbData });

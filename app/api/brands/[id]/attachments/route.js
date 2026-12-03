@@ -3,6 +3,9 @@ import { prisma } from '@/lib/prisma';
 import { getCurrentUser, getBrandCalendarAccess } from '@/lib/auth';
 import { validateCalendarAttachmentFile, extractCalendarAttachmentText, MAX_ATTACHMENT_FILES } from '@/lib/calendar-attachment-utils';
 import { interpretCalendarAttachment } from '@/lib/calendar-attachment-interpreter';
+import { isImageAttachmentName, validateImageAttachment, interpretCalendarImageAttachment } from '@/lib/calendar-attachment-image';
+import { isValidDraftPostId, draftReferencePurpose } from '@/lib/calendar-draft-references';
+import { createReferenceWithinLimit } from '@/lib/calendar-reference-limit';
 import { writeFile, mkdir, unlink } from 'fs/promises';
 import crypto from 'crypto';
 import path from 'path';
@@ -78,6 +81,16 @@ export async function POST(request, { params }) {
     calendarPostId = rawCalendarPostId.trim();
   }
 
+  // A reference for one not-yet-saved post (never combined with saved ids).
+  const rawDraftPostId = formData.get('draftPostId');
+  let draftPostId = null;
+  if (rawDraftPostId !== null && rawDraftPostId !== undefined) {
+    if (!isValidDraftPostId(rawDraftPostId) || calendarId || calendarPostId) {
+      return safeError('Invalid draft post ID', 400);
+    }
+    draftPostId = rawDraftPostId;
+  }
+
   // ── 4. Stored hierarchy validation ────────────────────────────────────────
   function isEditor() {
     return !access.isAdmin;
@@ -136,42 +149,87 @@ export async function POST(request, { params }) {
   const rawFileName = typeof file.name === 'string' ? file.name : '';
   const rawMimeType = typeof file.type === 'string' ? file.type : '';
 
+  // ── 5b. Upload-count limit per post (server-side, same limit as the UI) ────
+  // The post's usable references: saved post, or one unsaved post of this user.
+  const postReferenceWhere = calendarPostId || draftPostId
+    ? () => ({
+        brandId: routeBrandId,
+        ...(calendarPostId
+          ? { calendarPostId, purpose: 'calendar_post_regeneration_reference' }
+          : { purpose: draftReferencePurpose(draftPostId), createdById: user.id }),
+        interpretationStatus: 'complete',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      })
+    : null;
+  const tooMany = () => safeError(`A maximum of ${MAX_ATTACHMENT_FILES} reference files is allowed for this post.`, 400, 'TOO_MANY_FILES');
+  // Early refusal before any AI call; the binding check is atomic, at step 10.
+  if (postReferenceWhere && (await prisma.uploadedFile.count({ where: postReferenceWhere() })) >= MAX_ATTACHMENT_FILES) {
+    return tooMany();
+  }
+
   // ── 6. Validate file metadata ─────────────────────────────────────────────
-  const validation = validateCalendarAttachmentFile({
-    fileName: rawFileName,
-    mimeType: rawMimeType,
-    sizeBytes: buffer.length,
-  });
+  // Images (JPG/PNG/WebP) are validated by their bytes and interpreted by a
+  // vision model; every other file goes through the document pipeline.
+  const isImage = isImageAttachmentName(rawFileName);
+  let validation;
+  let extraction;
+  let interpretation;
+  if (isImage) {
+    validation = await validateImageAttachment({ buffer, fileName: rawFileName, mimeType: rawMimeType });
+    if (!validation.ok) {
+      return safeError(validation.error, 400, validation.code);
+    }
+    extraction = {
+      fileName: validation.fileName,
+      mimeType: validation.mimeType,
+      extractedText: null,
+      extractionStatus: 'complete',
+      wasTruncated: false,
+    };
+    interpretation = await interpretCalendarImageAttachment({
+      buffer,
+      fileName: validation.fileName,
+      mimeType: validation.mimeType,
+      width: validation.width,
+      height: validation.height,
+    });
+  } else {
+    validation = validateCalendarAttachmentFile({
+      fileName: rawFileName,
+      mimeType: rawMimeType,
+      sizeBytes: buffer.length,
+    });
 
-  if (!validation.ok) {
-    return safeError(validation.error, 400, validation.code);
+    if (!validation.ok) {
+      return safeError(validation.error, 400, validation.code);
+    }
+
+    // ── 7. Extract text ───────────────────────────────────────────────────────
+    extraction = await extractCalendarAttachmentText({
+      buffer,
+      fileName: rawFileName,
+      mimeType: rawMimeType,
+      sizeBytes: buffer.length,
+    });
+
+    if (!extraction.ok) {
+      return safeError(extraction.error, 400, extraction.code);
+    }
+
+    // ── 8. AI interpretation ──────────────────────────────────────────────────
+    interpretation = await interpretCalendarAttachment({
+      fileName: extraction.fileName,
+      mimeType: extraction.mimeType,
+      extractedText: extraction.extractedText,
+      extractionStatus: extraction.extractionStatus,
+      wasTruncated: extraction.wasTruncated,
+    });
   }
-
-  // ── 7. Extract text ───────────────────────────────────────────────────────
-  const extraction = await extractCalendarAttachmentText({
-    buffer,
-    fileName: rawFileName,
-    mimeType: rawMimeType,
-    sizeBytes: buffer.length,
-  });
-
-  if (!extraction.ok) {
-    return safeError(extraction.error, 400, extraction.code);
-  }
-
-  // ── 8. AI interpretation ──────────────────────────────────────────────────
-  const interpretation = await interpretCalendarAttachment({
-    fileName: extraction.fileName,
-    mimeType: extraction.mimeType,
-    extractedText: extraction.extractedText,
-    extractionStatus: extraction.extractionStatus,
-    wasTruncated: extraction.wasTruncated,
-  });
 
   if (!interpretation.ok) {
     const status = interpretation.code === 'AI_NOT_CONFIGURED' || interpretation.code === 'INTERPRETER_NOT_CONFIGURED' ? 503 : 502;
     return safeError(
-      interpretation.error || 'The uploaded document could not be interpreted',
+      interpretation.error || (isImage ? 'The uploaded image could not be interpreted' : 'The uploaded document could not be interpreted'),
       status,
       interpretation.code || 'INTERPRETATION_FAILED'
     );
@@ -199,7 +257,7 @@ export async function POST(request, { params }) {
     fileName: validation.fileName,
     filePath: relativeKey,
     fileType: validation.mimeType,
-    purpose: purposeFor(calendarId, calendarPostId),
+    purpose: draftPostId ? draftReferencePurpose(draftPostId) : purposeFor(calendarId, calendarPostId),
     sizeBytes: validation.sizeBytes,
     extractedText: extraction.extractedText,
     extractionStatus: extraction.extractionStatus,
@@ -216,7 +274,16 @@ export async function POST(request, { params }) {
 
   let record;
   try {
-    record = await prisma.uploadedFile.create({ data: recordData });
+    if (postReferenceWhere) {
+      const created = await createReferenceWithinLimit(prisma, { data: recordData, where: postReferenceWhere(), limit: MAX_ATTACHMENT_FILES });
+      if (!created.ok) {
+        await unlink(absPath).catch(() => {});
+        return tooMany();
+      }
+      record = created.record;
+    } else {
+      record = await prisma.uploadedFile.create({ data: recordData });
+    }
   } catch (err) {
     await unlink(absPath).catch(() => {});
     return safeError('Failed to save attachment', 500);
@@ -238,6 +305,8 @@ export async function POST(request, { params }) {
         wasTruncated: record.wasTruncated,
         documentType: ij.documentType || null,
         summary: ij.summary || null,
+        kind: isImage ? 'image' : 'document',
+        ...(isImage ? { width: interpretation.width ?? validation.width, height: interpretation.height ?? validation.height } : {}),
         expiresAt: record.expiresAt,
       },
     },
@@ -329,6 +398,7 @@ export async function GET(request, { params }) {
       wasTruncated: r.wasTruncated,
       documentType: (ij.documentType && typeof ij.documentType === 'string') ? ij.documentType : null,
       summary: (ij.summary && typeof ij.summary === 'string') ? ij.summary : null,
+      kind: typeof r.fileType === 'string' && r.fileType.startsWith('image/') ? 'image' : 'document',
       expiresAt: r.expiresAt,
       createdAt: r.createdAt,
     };

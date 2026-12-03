@@ -19,7 +19,8 @@ import {
   Plus, RefreshCw, Save, Check,
 } from "lucide-react";
 import StepCalendarForm from "./StepCalendarForm";
-import StepCalendarOutput from "./StepCalendarOutput";
+import StepCalendarOutput, { sortPostsByDateTime } from "./StepCalendarOutput";
+import { createCalendarDraft } from "@/lib/calendar-wizard-draft";
 import { ReferenceFileUpload } from "@/components/ReferenceFileUpload";
 import { UrlAnalysisReport } from "@/components/UrlAnalysisReport";
 import { normalizeBrandIdentityOutput, createCompactBrandVisualIdentitySummaryForImagePrompt } from "@/lib/brand-identity-utils";
@@ -1609,7 +1610,9 @@ function CreateCalendarInner() {
     targetAudience: "",
   });
   // Step 4 → calendar generator output
-  const [calendarPosts, setCalendarPosts] = useState([]);
+  // The unsaved calendar (posts, title, per-post reference files). Kept here so
+  // moving between steps loses nothing; replaced only by a new generation.
+  const [calendarDraft, setCalendarDraft] = useState(null);
   const [calendarRaw, setCalendarRaw] = useState("");
   const [calendarFormData, setCalendarFormData] = useState(null);
   const [calendarMeta, setCalendarMeta] = useState(null);
@@ -1625,6 +1628,16 @@ function CreateCalendarInner() {
 
       <StepIndicator current={step} />
 
+      {/* Forward again without regenerating */}
+      {step > 0 && step < 4 && calendarDraft && calendarFormData && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/20 px-4 py-3">
+          <p className="text-xs text-muted-foreground flex-1 min-w-[220px]">
+            Your generated calendar is still here, with its edits and post reference files. Generating a new calendar replaces it.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => setStep(4)}>Return to calendar review</Button>
+        </div>
+      )}
+
       {/* Step 0 — Select Brand */}
       {step === 0 && (
         <StepSelectBrand
@@ -1632,6 +1645,7 @@ function CreateCalendarInner() {
           onNext={({ brand: b, brandIdentity: bi }) => {
             if (brand && brand.id !== b.id) {
               setReferenceAttachments([]);
+              setCalendarDraft(null);
             }
             setBrand(b);
           setBrandIdentity(bi);
@@ -1741,7 +1755,11 @@ function CreateCalendarInner() {
           setForm={setCalendarForm}
           onBack={() => setStep(2)}
           onGenerated={(data) => {
-            setCalendarPosts(data.posts ?? []);
+            const generatedFor = data.formData ?? null;
+            setCalendarDraft(createCalendarDraft(
+              sortPostsByDateTime(data.posts ?? []),
+              `${brand.name} — ${generatedFor?.mainMonthlySubject || generatedFor?.platforms || "Content Calendar"}`,
+            ));
             setCalendarRaw(data.raw ?? "");
             setCalendarFormData(data.formData ?? null);
             setCalendarMeta({ model: data.model, usage: data.usage, urlAnalysis: data.urlAnalysis ?? [] });
@@ -1754,11 +1772,12 @@ function CreateCalendarInner() {
       )}
 
       {/* Step 4 — Review & Save Calendar */}
-      {step === 4 && brand && calendarFormData && (
+      {step === 4 && brand && calendarFormData && calendarDraft && (
         <StepCalendarOutput
           brand={brand}
           formData={calendarFormData}
-          initialPosts={calendarPosts}
+          calendarDraft={calendarDraft}
+          onCalendarDraftChange={(change) => setCalendarDraft((d) => (d ? change(d) : d))}
           rawOutput={calendarRaw}
           model={calendarMeta?.model}
           usage={calendarMeta?.usage}

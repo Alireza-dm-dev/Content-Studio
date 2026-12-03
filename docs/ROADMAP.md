@@ -60,6 +60,15 @@ This roadmap is inferred from the current state of the code (audited 2026-06-08,
 - `heading-display`/`sketch-heading` and `heading-section`/`sketch-subheading` exist as parallel aliases in `globals.css` — `design_system.md` itself flags this as a naming reconciliation that should eventually collapse to one name
 - TODO: no issue tracker or backlog file was found in the repo — if bugs/tasks are tracked elsewhere (Linear, GitHub Issues, Notion, etc.), add a pointer here
 
+## Deferred improvements — Product Introduction and reference files
+
+Recorded 2026-12-03; deliberately not implemented.
+
+- **Physical cleanup of expired temporary files.** Expired `UploadedFile` rows (creation references, unsaved-post references, 7-day post references) are ignored by every reader, but neither the rows nor the files under `.data/calendar-attachments/` are deleted. Needs a scheduled, brand-safe cleanup job.
+- **Multilingual product evidence extraction.** `lib/product-evidence.js` recognises English and a few Persian headings and phrases only; other languages, and facts written in plain prose, can be missed (refusal or a limited introduction).
+- **Stronger product identity matching.** Matching relies on model identifiers and word overlap; it can raise false mismatches (e.g. across languages) or miss real ones, and a photo with no readable name cannot be checked.
+- **Machine validation of generated claims.** The fact rules are enforced through the prompt only; generated captions, slides and image text are not checked against the confirmed evidence.
+
 ## 5. Next safest steps
 
 These are low-risk, high-value, and don't touch business logic or running data:

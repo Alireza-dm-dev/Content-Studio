@@ -6,6 +6,7 @@ import {
   IMAGE_PROMPT_BOOSTER_RAW_IDEA_TEXT,
   CALENDAR_ATTACHMENT_INTERPRETER_TEMPLATE_TEXT,
   POST_REGENERATION_TEMPLATE_TEXT,
+  CALENDAR_IMAGE_INTERPRETER_TEMPLATE_TEXT,
 } from "../lib/default-prompt-templates.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -235,6 +236,16 @@ const TEMPLATES = [
     category: "calendar",
     outputType: "json",
   },
+  {
+    // Vision interpreter for JPG/PNG/WebP post reference files. Also created on
+    // first use (lib/calendar-image-template.js). It must stay in this list or
+    // the deleteMany below would remove it, customisations included.
+    id: "tpl-calendar-reference-image-interpreter",
+    name: "Calendar Reference Image Interpreter",
+    slug: "calendar-reference-image-interpreter",
+    category: "calendar",
+    outputType: "json",
+  },
 ];
 
 const HIGGSFIELD_MODELS = [
@@ -312,6 +323,8 @@ async function main() {
       ? CALENDAR_ATTACHMENT_INTERPRETER_TEMPLATE_TEXT
       : tpl.slug === "post-regeneration"
       ? POST_REGENERATION_TEMPLATE_TEXT
+      : tpl.slug === "calendar-reference-image-interpreter"
+      ? CALENDAR_IMAGE_INTERPRETER_TEMPLATE_TEXT
       : placeholder(tpl.name);
     await prisma.promptTemplate.upsert({
       where: { slug: tpl.slug },
