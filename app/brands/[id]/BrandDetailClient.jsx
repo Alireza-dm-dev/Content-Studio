@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -163,12 +163,33 @@ function deriveRadarDefaults(toneData) {
   return vals;
 }
 
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Apply what changed between `base` and `mine` on top of `theirs`. Arrays are
+// replaced whole; if both sides changed the same field, `mine` wins.
+function mergeEdits(base, mine, theirs) {
+  if (sameJson(mine, base)) return theirs;
+  if (sameJson(theirs, base)) return mine;
+  if (!isPlainObject(mine) || !isPlainObject(theirs)) return mine;
+  const out = {};
+  for (const key of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
+    const value = mergeEdits(base?.[key], mine[key], theirs[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
 // ─── Color Palette Section ──────────────────────────────────────────────────
 
-function ColorPaletteSection({ brandId, initialIdentities, onIdentityUpdated }) {
-  const current = initialIdentities[0] ?? null;
+function ColorPaletteSection({ brandId, identities, onSaved, busy, runWrite }) {
+  const current = identities[0] ?? null;
   const normalized = useMemo(() => normalizeBrandIdentityOutput(current), [current]);
-  const [items, setItems] = useState(() => flattenPalette(normalized.brandVisualIdentity.colors));
+  const savedItems = flattenPalette(normalized.brandVisualIdentity.colors);
+  // null = no unsaved edits, so the section follows the latest saved identity.
+  const [draft, setDraft] = useState(null);
+  const items = draft ?? savedItems;
+  const setItems = (update) => setDraft((prev) => update(prev ?? savedItems));
   const [savingPalette, setSavingPalette] = useState(false);
 
   if (!current) {
@@ -193,9 +214,10 @@ function ColorPaletteSection({ brandId, initialIdentities, onIdentityUpdated }) 
 
   async function handleSavePalette() {
     setSavingPalette(true);
+    const sentDraft = draft;
     try {
-      let parsed = {};
-      try { parsed = JSON.parse(current.jsonOutput || "{}"); } catch { parsed = {}; }
+      // Throws on unreadable JSON: never replace a saved identity with a blank one.
+      const parsed = JSON.parse(current.jsonOutput || "{}");
       if (!parsed.brandVisualIdentity) parsed.brandVisualIdentity = {};
       if (!parsed.brandVisualIdentity.colors) parsed.brandVisualIdentity.colors = {};
       const updatedColors = unflattenPalette(items);
@@ -207,8 +229,9 @@ function ColorPaletteSection({ brandId, initialIdentities, onIdentityUpdated }) 
         body: JSON.stringify({ jsonOutput }),
       });
       if (!res.ok) throw new Error();
+      onSaved(await res.json());
+      setDraft((d) => (d === sentDraft ? null : d));
       toast.success("Color palette saved.");
-      if (onIdentityUpdated) onIdentityUpdated(jsonOutput);
     } catch {
       toast.error("Failed to save palette.");
     } finally {
@@ -264,12 +287,12 @@ function ColorPaletteSection({ brandId, initialIdentities, onIdentityUpdated }) 
       </div>
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <button type="button" onClick={addItem} style={inkBtn}>+ Add Color</button>
-        <button type="button" onClick={handleSavePalette} disabled={savingPalette} style={{
+        <button type="button" onClick={() => runWrite(handleSavePalette)} disabled={busy} style={{
           ...inkBtn,
           borderColor: "var(--sketch-vermilion)",
           background: "var(--sketch-vermilion)",
           color: "var(--sketch-paper-bright)",
-          opacity: savingPalette ? 0.5 : 1,
+          opacity: busy ? 0.5 : 1,
         }}>
           {savingPalette ? "Saving…" : "Save Palette"}
         </button>
@@ -318,16 +341,21 @@ function ToneRadarSvg({ values, size = 230 }) {
 
 // ─── Tone Radar Section ─────────────────────────────────────────────────────
 
-function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
-  const current = initialIdentities[0] ?? null;
+function ToneRadarSection({ brandId, identities, onSaved, busy, runWrite }) {
+  const current = identities[0] ?? null;
   const normalized = useMemo(() => normalizeBrandIdentityOutput(current), [current]);
 
-  const [values, setValues] = useState(() => {
-    const existing = normalized.brandVisualIdentity.toneRadar;
-    if (existing && Object.keys(existing).length > 0) return { ...deriveRadarDefaults(null), ...existing };
-    return deriveRadarDefaults(normalized.brandToneInformationAndData);
-  });
-  const [note, setNote] = useState(() => normalized.brandVisualIdentity.toneRadarNote ?? "");
+  const existing = normalized.brandVisualIdentity.toneRadar;
+  const savedValues = existing && Object.keys(existing).length > 0
+    ? { ...deriveRadarDefaults(null), ...existing }
+    : deriveRadarDefaults(normalized.brandToneInformationAndData);
+  // The normaliser drops toneRadarNote, so read it from the stored JSON.
+  const savedNote = normalized.rawOriginal?.brandVisualIdentity?.toneRadarNote ?? "";
+  // null = no unsaved edits, so the field follows the latest saved identity.
+  const [valuesDraft, setValuesDraft] = useState(null);
+  const [noteDraft, setNoteDraft] = useState(null);
+  const values = valuesDraft ?? savedValues;
+  const note = noteDraft ?? savedNote;
   const [savingRadar, setSavingRadar] = useState(false);
 
   if (!current) {
@@ -341,14 +369,15 @@ function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
   }
 
   function setAxis(key, val) {
-    setValues((prev) => ({ ...prev, [key]: Math.max(0, Math.min(100, Number(val) || 0)) }));
+    setValuesDraft((prev) => ({ ...(prev ?? savedValues), [key]: Math.max(0, Math.min(100, Number(val) || 0)) }));
   }
 
   async function handleSaveRadar() {
     setSavingRadar(true);
+    const sentValues = valuesDraft;
+    const sentNote = noteDraft;
     try {
-      let parsed = {};
-      try { parsed = JSON.parse(current.jsonOutput || "{}"); } catch { parsed = {}; }
+      const parsed = JSON.parse(current.jsonOutput || "{}");
       if (!parsed.brandVisualIdentity) parsed.brandVisualIdentity = {};
       parsed.brandVisualIdentity.toneRadar = { ...values };
       if (note.trim()) parsed.brandVisualIdentity.toneRadarNote = note.trim();
@@ -360,8 +389,10 @@ function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
         body: JSON.stringify({ jsonOutput }),
       });
       if (!res.ok) throw new Error();
+      onSaved(await res.json());
+      setValuesDraft((d) => (d === sentValues ? null : d));
+      setNoteDraft((d) => (d === sentNote ? null : d));
       toast.success("Tone radar saved.");
-      if (onIdentityUpdated) onIdentityUpdated(jsonOutput);
     } catch {
       toast.error("Failed to save tone radar.");
     } finally {
@@ -403,7 +434,7 @@ function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
           <FieldRow label="Notes">
             <textarea
               value={note}
-              onChange={(e) => setNote(e.target.value)}
+              onChange={(e) => setNoteDraft(e.target.value)}
               placeholder="Optional notes on brand tone adjustments…"
               rows={2}
               style={{ ...inputStyle, resize: "vertical", fontSize: 11 }}
@@ -412,12 +443,12 @@ function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
         </div>
       </div>
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-        <button type="button" onClick={handleSaveRadar} disabled={savingRadar} style={{
+        <button type="button" onClick={() => runWrite(handleSaveRadar)} disabled={busy} style={{
           ...inkBtn,
           borderColor: "var(--sketch-vermilion)",
           background: "var(--sketch-vermilion)",
           color: "var(--sketch-paper-bright)",
-          opacity: savingRadar ? 0.5 : 1,
+          opacity: busy ? 0.5 : 1,
         }}>
           {savingRadar ? "Saving…" : "Save Tone Radar"}
         </button>
@@ -428,27 +459,37 @@ function ToneRadarSection({ brandId, initialIdentities, onIdentityUpdated }) {
 
 // ─── Brand Identity Raw JSON Section ────────────────────────────────────────
 
-function BrandIdentitySection({ brandId, initialIdentities }) {
-  const [identities, setIdentities] = useState(initialIdentities);
+function BrandIdentitySection({ brandId, identities, setIdentities, busy, runWrite }) {
   const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState(initialIdentities[0]?.jsonOutput ?? "");
+  const [editText, setEditText] = useState("");
+  const [editBase, setEditBase] = useState(""); // saved JSON the draft started from
   const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
   const current = identities[0] ?? null;
 
   async function handleSave() {
+    let jsonOutput = editText;
+    const latest = current.jsonOutput ?? "";
+    // Another section saved since editing began: keep its changes too.
+    if (latest !== editBase) {
+      try {
+        const merged = mergeEdits(JSON.parse(editBase), JSON.parse(editText), JSON.parse(latest));
+        jsonOutput = JSON.stringify(merged, null, 2);
+      } catch {
+        return toast.error("The identity changed while you were editing. Fix the JSON errors before saving.");
+      }
+    }
     setSaving(true);
     try {
       const res = await fetch(`/api/brands/${brandId}/identity`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonOutput: editText }),
+        body: JSON.stringify({ jsonOutput }),
       });
       if (!res.ok) throw new Error();
       const saved = await res.json();
-      setIdentities((prev) => [{ ...prev[0], jsonOutput: editText, updatedAt: saved.updatedAt }, ...prev.slice(1)]);
+      setIdentities((prev) => [saved, ...prev]);
       setEditing(false);
       toast.success("Brand identity updated.");
     } catch {
@@ -460,17 +501,13 @@ function BrandIdentitySection({ brandId, initialIdentities }) {
 
   async function handleDelete() {
     if (!current) return;
-    setDeleting(true);
     try {
       const res = await fetch(`/api/brands/${brandId}/identity?identityId=${current.id}`, { method: "DELETE" });
       if (!res.ok) throw new Error();
-      setIdentities((prev) => prev.slice(1));
-      setEditing(false);
+      setIdentities((prev) => prev.filter((i) => i.id !== current.id));
       toast.success("Brand identity removed.");
     } catch {
       toast.error("Failed to delete.");
-    } finally {
-      setDeleting(false);
     }
   }
 
@@ -504,8 +541,8 @@ function BrandIdentitySection({ brandId, initialIdentities }) {
             spellCheck={false}
           />
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
-            <button onClick={() => { setEditing(false); setEditText(current.jsonOutput ?? ""); }} style={inkBtn}>Cancel</button>
-            <button disabled={saving} onClick={handleSave} style={{ ...inkBtn, borderColor: "var(--sketch-vermilion)", background: "var(--sketch-vermilion)", color: "var(--sketch-paper-bright)", opacity: saving ? 0.5 : 1 }}>
+            <button type="button" onClick={() => setEditing(false)} style={inkBtn}>Cancel</button>
+            <button type="button" disabled={busy} onClick={() => runWrite(handleSave)} style={{ ...inkBtn, borderColor: "var(--sketch-vermilion)", background: "var(--sketch-vermilion)", color: "var(--sketch-paper-bright)", opacity: busy ? 0.5 : 1 }}>
               {saving ? "Saving…" : "Save Changes"}
             </button>
           </div>
@@ -519,9 +556,9 @@ function BrandIdentitySection({ brandId, initialIdentities }) {
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <span style={{ ...lbl, fontSize: 9 }}>Extracted {formatDate(current.createdAt)}</span>
-              <button onClick={() => { setEditText(current.jsonOutput ?? ""); setEditing(true); }} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", color: "var(--sketch-vermilion)", fontSize: 9 }}>Edit</button>
-              <button onClick={handleDelete} disabled={deleting} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", color: "var(--sketch-ink-faint)", fontSize: 12 }}>&times;</button>
-              <button onClick={() => setCollapsed(v => !v)} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", color: "var(--sketch-ink-faint)", fontSize: 11 }}>
+              <button type="button" onClick={() => { setEditText(current.jsonOutput ?? ""); setEditBase(current.jsonOutput ?? ""); setEditing(true); }} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", color: "var(--sketch-vermilion)", fontSize: 9 }}>Edit</button>
+              <button type="button" onClick={() => runWrite(handleDelete)} disabled={busy} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", opacity: busy ? 0.5 : 1, color: "var(--sketch-ink-faint)", fontSize: 12 }}>&times;</button>
+              <button type="button" onClick={() => setCollapsed(v => !v)} style={{ ...lbl, background: "none", border: "none", cursor: "pointer", color: "var(--sketch-ink-faint)", fontSize: 11 }}>
                 {collapsed ? "▸" : "▾"}
               </button>
             </div>
@@ -551,6 +588,26 @@ function BrandIdentitySection({ brandId, initialIdentities }) {
 
 export default function BrandDetailClient({ brand: initialBrand, initialFiles, initialIdentities = [] }) {
   const router = useRouter();
+
+  // One identity history (newest first) shared by the three identity sections.
+  const [identities, setIdentities] = useState(initialIdentities);
+  const addIdentity = (saved) => setIdentities((prev) => [saved, ...prev]);
+
+  // Only one identity write (any save, or delete) at a time. The ref blocks a
+  // second call before React has re-rendered; the state disables the buttons.
+  const identityWriteRef = useRef(false);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  async function runIdentityWrite(write) {
+    if (identityWriteRef.current) return;
+    identityWriteRef.current = true;
+    setIdentityBusy(true);
+    try {
+      await write();
+    } finally {
+      identityWriteRef.current = false;
+      setIdentityBusy(false);
+    }
+  }
 
   const [form, setForm] = useState({
     name: initialBrand.name ?? "",
@@ -744,13 +801,13 @@ export default function BrandDetailClient({ brand: initialBrand, initialFiles, i
         <BrandKnowledgeSection brandId={initialBrand.id} />
 
         {/* Color Palette */}
-        <ColorPaletteSection brandId={initialBrand.id} initialIdentities={initialIdentities} />
+        <ColorPaletteSection brandId={initialBrand.id} identities={identities} onSaved={addIdentity} busy={identityBusy} runWrite={runIdentityWrite} />
 
         {/* Brand Tone Radar */}
-        <ToneRadarSection brandId={initialBrand.id} initialIdentities={initialIdentities} />
+        <ToneRadarSection brandId={initialBrand.id} identities={identities} onSaved={addIdentity} busy={identityBusy} runWrite={runIdentityWrite} />
 
         {/* Brand Visual Identity */}
-        <BrandIdentitySection brandId={initialBrand.id} initialIdentities={initialIdentities} />
+        <BrandIdentitySection brandId={initialBrand.id} identities={identities} setIdentities={setIdentities} busy={identityBusy} runWrite={runIdentityWrite} />
 
         {/* Danger Zone */}
         <div style={{
