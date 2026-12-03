@@ -33,7 +33,6 @@ const trialRunner = () => import("@/lib/n8n-trial-runner");
 import { uploadPublishedPostMedia, isCanonicalMediaUrl, isLocalMediaUrl, copyMediaToTarget } from "@/lib/published-post-remote-media";
 import { parseScheduledDate, resolveBrandTimezone } from "@/lib/timezone";
 import { readBoundedJsonBody } from "@/lib/read-bounded-json";
-import { validateInstagramCaptionForBrand, captionRulesErrorBody } from "@/lib/instagram-caption-check";
 import {
   enforceLinkedInRetention,
   retentionResult,
@@ -207,14 +206,6 @@ async function adaptPublishedPost(request, { params }, preParsed = {}) {
     const publishingMode = modeParse.mode;
     const sendToN8n = publishingMode === PUBLISHING_MODE_PRODUCTION;
 
-    // Same Instagram caption save gate as upload/edit (LinkedIn targets are
-    // unchanged). The source post belongs to this brand, so it is the primary.
-    if (targetPlatform === "Instagram") {
-      const captionCheck = await validateInstagramCaptionForBrand(caption, id);
-      if (!captionCheck.ok) {
-        return NextResponse.json(captionRulesErrorBody(captionCheck), { status: 422 });
-      }
-    }
     const rawFiles = Array.isArray(body.files) ? body.files : [];
     const rawThumbnail = body.thumbnail || null;
 

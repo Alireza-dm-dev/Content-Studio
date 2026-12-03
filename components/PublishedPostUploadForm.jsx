@@ -65,7 +65,6 @@ export default function PublishedPostUploadForm({ brandId, brandTimezone, onCrea
   const submittingRef = useRef(false); // synchronous duplicate-submit guard
 
   const mediaInputRef = useRef(null);
-  const captionCheckRef = useRef(null);
   // Optional cover image, held locally until the post is submitted.
   const [thumb, setThumb] = useState(null); // { file, url }
   const thumbFile = thumb?.file ?? null;
@@ -123,16 +122,6 @@ export default function PublishedPostUploadForm({ brandId, brandTimezone, onCrea
     if (postType === "static" && files.length > 1) {
       setError("Static posts accept only one file. Use Carousel for multiple files.");
       return;
-    }
-
-    // Instagram captions must pass the caption rules before upload. If they do
-    // not yet, run the check and let the user review/apply instead of saving.
-    if (isInstagram && captionCheckRef.current) {
-      const ready = await captionCheckRef.current.ensureReady();
-      if (!ready) {
-        setError("Review the caption check below, click Apply (or edit the caption), then upload again.");
-        return;
-      }
     }
 
     submittingRef.current = true;
@@ -342,7 +331,6 @@ export default function PublishedPostUploadForm({ brandId, brandTimezone, onCrea
         {/* Instagram caption check (grammar, Brand alignment, format rules) */}
         {isInstagram && (
           <CaptionCheckPanel
-            ref={captionCheckRef}
             brandId={brandId}
             caption={caption}
             onApply={setCaption}

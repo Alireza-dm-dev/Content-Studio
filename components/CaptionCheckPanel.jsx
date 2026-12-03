@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useImperativeHandle, useState } from "react";
+import { useState } from "react";
 import { validateInstagramCaption, INSTAGRAM_MAIN_ANGLES, CAPTION_RULES } from "@/lib/instagram-caption";
 
 const lbl = {
@@ -41,20 +41,13 @@ const RULE_LABELS = [
 /**
  * Instagram caption check.
  *
- * "Check caption" sends the caption to the server, which returns grammar and
- * Brand issues, what changed, and a normalised preview. Nothing changes until
- * the user clicks Apply. Once a check has run, the panel re-validates the
- * current caption locally with the SAME function the server uses as its save
- * gate.
- *
- * Imperative API (ref): ensureReady() → Promise<boolean>. Forms call it on
- * submit: true when the caption already passes the rules, otherwise it runs the
- * check, shows the result and returns false so the user can review/apply.
+ * Optional and advisory: it never blocks saving, and submitting a form never
+ * runs it. "Check caption" sends the caption to the server, which returns
+ * grammar and Brand issues, what changed, and a normalised preview. Nothing
+ * changes until the user clicks Apply. Once a check has run, the panel
+ * re-validates the current caption locally and shows a checklist.
  */
-const CaptionCheckPanel = forwardRef(function CaptionCheckPanel(
-  { brandId, postId, caption, onApply, disabled },
-  ref,
-) {
+function CaptionCheckPanel({ brandId, postId, caption, onApply, disabled }) {
   const [mainAngle, setMainAngle] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
@@ -86,16 +79,6 @@ const CaptionCheckPanel = forwardRef(function CaptionCheckPanel(
       setLoading(false);
     }
   }
-
-  useImperativeHandle(ref, () => ({
-    async ensureReady() {
-      if (live?.ok) return true;
-      const data = await runCheck();
-      // The check never edits the caption by itself: a valid ORIGINAL caption
-      // passes straight through, anything else waits for the user.
-      return Boolean(data && data.normalizedCaption === caption && data.validation?.ok);
-    },
-  }));
 
   return (
     <div style={{ border: "1px solid var(--sketch-line)", padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
@@ -222,7 +205,7 @@ const CaptionCheckPanel = forwardRef(function CaptionCheckPanel(
       )}
     </div>
   );
-});
+}
 
 function IssueList({ title, items, empty }) {
   if (!items?.length && !empty) return null;

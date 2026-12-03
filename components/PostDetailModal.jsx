@@ -53,7 +53,6 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
   const [collabDraft, setCollabDraft] = useState([]);
   const [collabSaving, setCollabSaving] = useState(false);
   const closedRef = useRef(false);
-  const captionCheckRef = useRef(null);
 
   const isInstagramPost = (post.platform || "Instagram") === "Instagram";
   const collaboratorBrands = post.collaboratorBrands || [];
@@ -226,18 +225,6 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
   }
 
   async function handleSave() {
-    // Same rule as the server gate: an Instagram caption is re-checked when the
-    // edit changes it or turns the post into an Instagram post.
-    const editIsInstagram = String(editPlatform || "").trim().toLowerCase() === "instagram";
-    const needsCaptionCheck =
-      editIsInstagram && (editCaption !== (post.caption || "") || !isInstagramPost);
-    if (needsCaptionCheck && captionCheckRef.current) {
-      const ready = await captionCheckRef.current.ensureReady();
-      if (!ready) {
-        toast.error("Review the caption check, click Apply (or edit the caption), then save again.");
-        return;
-      }
-    }
     setSaving(true);
     try {
       // Unchanged → original instant (no drift); changed → wall-clock string that
@@ -696,7 +683,6 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
               </EditField>
               {String(editPlatform || "").trim().toLowerCase() === "instagram" && (
                 <CaptionCheckPanel
-                  ref={captionCheckRef}
                   brandId={brandId}
                   postId={post.id}
                   caption={editCaption}

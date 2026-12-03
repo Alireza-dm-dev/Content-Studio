@@ -359,7 +359,6 @@ export default function CrossPlatformPostModal({ sourcePost, sourcePlatform, tar
   const isImgTarget = targetPlatform === "Instagram";
   const isLiTarget = targetPlatform === "LinkedIn";
   const isIgTarget = targetPlatform === "Instagram";
-  const captionCheckRef = useRef(null);
 
   const compatiblePostTypes = TARGET_POST_TYPES[targetPlatform] || [];
   const availableStrategies = useMemo(
@@ -484,15 +483,6 @@ export default function CrossPlatformPostModal({ sourcePost, sourcePlatform, tar
       setError("Upload compatible Instagram media before continuing.");
       return;
     }
-    // Instagram target: same caption rules as upload/edit (server re-checks).
-    if (isIgTarget && captionCheckRef.current) {
-      const ready = await captionCheckRef.current.ensureReady();
-      if (!ready) {
-        setError("Review the caption check, click Apply (or edit the caption), then continue.");
-        return;
-      }
-    }
-
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -943,7 +933,6 @@ export default function CrossPlatformPostModal({ sourcePost, sourcePlatform, tar
             {/* Instagram: hashtags live in the caption and are handled by the check */}
             {isIgTarget ? (
               <CaptionCheckPanel
-                ref={captionCheckRef}
                 brandId={brandId}
                 caption={caption}
                 onApply={setCaption}

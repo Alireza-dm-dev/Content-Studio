@@ -1,4 +1,5 @@
-// Instagram caption check — AI layer, routes, save gates and the n8n payload.
+// Instagram caption check — AI layer, routes, optional review on save and the
+// n8n payload.
 //
 // Real: lib/instagram-caption*, lib/brand-access, lib/brand-knowledge, the
 // create / edit / caption-check routes and the n8n publish webhook sender.
@@ -7,6 +8,7 @@
 
 import { test, mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const N8N_URL = "https://n8n.example.invalid/webhook/publish-test";
 process.env.N8N_PUBLISHED_POST_WEBHOOK_URL = N8N_URL;
@@ -477,15 +479,35 @@ test("28. collaboration post: checked against the PRIMARY brand only, never thro
   assert.ok(!viaPrimary.body.normalizedCaption.includes("0113"));
 });
 
-// ── 21-24 create / edit / n8n ────────────────────────────────────────────────
-test("21. create: a non-compliant Instagram caption → 422 before any file is written", async () => {
-  const r = await create(BRAND_A, MESSY);
-  assert.equal(r.status, 422);
-  assert.equal(r.body.code, "CAPTION_RULES_FAILED");
-  assert.ok(r.body.failures.length > 0);
-  assert.equal(writes.length, 0);
+// ── 21-24 create / edit / n8n: the caption check is optional ─────────────────
+const NO_RULES = "Plain caption, no footer\n\nOnly one tag #solo";
+
+test("21. create: a caption without footer or five hashtags saves as typed, with a scheduled date and no AI call", async () => {
+  const fd = new FormData();
+  fd.append("files", new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" }));
+  fd.append("platform", "Instagram");
+  fd.append("postType", "static");
+  fd.append("caption", NO_RULES);
+  fd.append("scheduledDate", "2026-12-20T10:00");
+  fd.append("status", "scheduled");
+  const res = await listRoute.POST(new Request("http://x", { method: "POST", body: fd }), { params: Promise.resolve({ id: BRAND_A }) });
+  const body = await res.json();
+  assert.equal(res.status, 201, JSON.stringify(body));
+  assert.equal(db.posts[0].caption, NO_RULES, "stored exactly as typed");
+  assert.ok(db.posts[0].scheduledDate, "scheduled date saved");
+  assert.equal(aiCalls.length, 0, "submitting never runs the AI check");
+  assert.equal(n8nBodies.length, 1);
+  assert.equal(n8nBodies[0].Caption, NO_RULES);
+});
+
+test("21a. create still requires media", async () => {
+  const fd = new FormData();
+  fd.append("platform", "Instagram");
+  fd.append("postType", "static");
+  fd.append("caption", NO_RULES);
+  const res = await listRoute.POST(new Request("http://x", { method: "POST", body: fd }), { params: Promise.resolve({ id: BRAND_A }) });
+  assert.equal(res.status, 400);
   assert.equal(db.posts.length, 0);
-  assert.equal(n8nBodies.length, 0);
 });
 
 test("21b / 23 / 24. create with the checked caption: saved verbatim, n8n gets the same caption once", async () => {
@@ -506,27 +528,53 @@ test("21b / 23 / 24. create with the checked caption: saved verbatim, n8n gets t
   assert.ok(/\n\nCUCCTV\n/.test(sent.Caption) && /\n\n#\S+( #\S+){4}$/.test(sent.Caption));
 });
 
-test("22. edit: changed caption is re-checked; legacy caption untouched by a status edit still saves", async () => {
-  seedPost("p1", BRAND_A, "Legacy caption with no footer #one");
-  let r = await edit(BRAND_A, "p1", { status: "scheduled" });
-  assert.equal(r.status, 200, "unchanged legacy caption is not locked");
-
-  r = await edit(BRAND_A, "p1", { caption: "New caption without rules" });
-  assert.equal(r.status, 422);
-  assert.equal(db.posts[0].caption, "Legacy caption with no footer #one");
-
+test("21c. a checked but unapplied, or failed, suggestion leaves the user's caption intact on save", async () => {
+  aiReturns({ correctedBody: "A suggestion the user never applied." });
+  assert.equal((await check(BRAND_A, { caption: NO_RULES })).status, 200);
+  const calls = aiCalls.length;
+  assert.equal((await create(BRAND_A, NO_RULES)).status, 201);
   aiFails();
-  const fixed = (await check(BRAND_A, { caption: "New caption without rules\n\n#cctv #manchester #camera #security #alarm", postId: "p1" })).body.normalizedCaption;
-  r = await edit(BRAND_A, "p1", { caption: fixed });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(db.posts[0].caption, fixed);
-  assert.equal(n8nBodies.at(-1).Caption, fixed, "edit webhook carries the same caption");
+  await check(BRAND_A, { caption: NO_RULES });
+  const afterFailure = aiCalls.length;
+  assert.equal((await create(BRAND_A, NO_RULES)).status, 201);
+  assert.deepEqual(db.posts.map((p) => p.caption), [NO_RULES, NO_RULES]);
+  assert.equal(aiCalls.length, afterFailure);
+  assert.ok(afterFailure > calls);
 });
 
-test("22b. edit turning a LinkedIn post into Instagram requires a compliant caption", async () => {
+test("22. edit: a changed caption without the rules saves with its new schedule and no AI call", async () => {
+  seedPost("p1", BRAND_A, "Legacy caption with no footer #one");
+  let r = await edit(BRAND_A, "p1", { status: "scheduled" });
+  assert.equal(r.status, 200);
+
+  r = await edit(BRAND_A, "p1", { caption: "New caption without rules", scheduledDate: "2026-12-20T10:00" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(db.posts[0].caption, "New caption without rules");
+  assert.ok(db.posts[0].scheduledDate);
+  assert.equal(aiCalls.length, 0);
+  assert.equal(n8nBodies.at(-1).Caption, "New caption without rules", "edit webhook carries the same caption");
+});
+
+test("22b. edit turning a LinkedIn post into Instagram saves without a compliant caption", async () => {
   seedPost("li", BRAND_A, "LinkedIn text", "LinkedIn");
   const r = await edit(BRAND_A, "li", { platform: "Instagram" });
-  assert.equal(r.status, 422);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(db.posts[0].platform, "Instagram");
+  assert.equal(db.posts[0].caption, "LinkedIn text");
+});
+
+test("review is optional in the forms: no submit-time check, and only Apply replaces the editor text", () => {
+  const read = (f) => readFileSync(new URL(`../components/${f}`, import.meta.url), "utf8");
+  for (const f of ["PublishedPostUploadForm.jsx", "PostDetailModal.jsx", "CrossPlatformPostModal.jsx"]) {
+    const src = read(f);
+    assert.ok(!/ensureReady|captionCheckRef/.test(src), f);
+    assert.ok(/<CaptionCheckPanel/.test(src) && /onApply=\{set(Edit)?Caption\}/.test(src), `${f} keeps the optional panel`);
+  }
+  const panel = read("CaptionCheckPanel.jsx");
+  assert.ok(!/useImperativeHandle|forwardRef/.test(panel));
+  assert.equal(panel.match(/onApply\(/g).length, 1, "a single call site: the Apply button");
+  assert.match(panel, /onClick=\{\(\) => \{\s*onApply\(result\.normalizedCaption\);/);
+  assert.match(panel, /onClick=\{runCheck\}/);
 });
 
 test("LinkedIn create and edit are unaffected by the Instagram caption rules", async () => {

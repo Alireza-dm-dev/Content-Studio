@@ -55,7 +55,6 @@ let uploads; // [{ postId, orders, thumbnail }]
 let dirReads = []; // directories whose files deletePublishedPostFiles cleans up
 let uploadMode; // "ok" | "fail"
 let retentionRemovesNew;
-let captionFails;
 let trialTimeoutMs;
 let seq = 0;
 const BRANDS = [
@@ -68,7 +67,6 @@ function reset() {
   dirReads = [];
   uploadMode = "ok";
   retentionRemovesNew = false;
-  captionFails = false;
   trialTimeoutMs = null;
   for (const l of [prod, trial, del]) { l.requests.length = 0; l.behaviour = null; }
   currentUser = userA;
@@ -186,12 +184,6 @@ mock.module("@/lib/published-post-remote-media", {
     isLocalMediaUrl: (u) => typeof u === "string" && u.startsWith("/uploads/"),
     copyMediaToTarget: async ({ targetPostId, order }) => ({ url: `/uploads/bA/published-posts/${targetPostId}/copy-${order}.png`, fileName: `copy-${order}.png` }),
     getEnvConfig: () => ({}),
-  },
-});
-mock.module("@/lib/instagram-caption-check", {
-  exports: {
-    validateInstagramCaptionForBrand: async () => (captionFails ? { ok: false, failures: [{ message: "Caption must contain exactly 5 hashtags." }], warnings: [] } : { ok: true, failures: [], warnings: [] }),
-    captionRulesErrorBody: (v) => ({ error: "Caption does not follow the rules.", failures: v.failures }),
   },
 });
 mock.module("@/lib/linkedin-retention", {
@@ -403,13 +395,28 @@ test("5/6. LinkedIn image, video and PDF in Trial: legacy PDF adapter applied to
   }
 });
 
-test("10. caption rules stay a save gate in every mode (nothing saved, uploaded or sent)", async () => {
-  captionFails = true;
+test("10. Instagram captions without footer or five hashtags save in every mode, with a scheduled date", async () => {
+  const caption = "Just a line with one tag #solo";
   for (const mode of ["production", "trial", "save_only"]) {
-    const r = await upload({ mode });
-    assert.equal(r.status, 422, mode);
+    reset();
+    const r = await upload({ mode, caption, scheduledDate: "2026-07-15T10:00" });
+    assert.equal(r.status, 201, `${mode}: ${JSON.stringify(r.body)}`);
+    const saved = post(r.body.post.id);
+    assert.equal(saved.caption, caption, "stored as typed");
+    assert.ok(saved.scheduledDate, "scheduled date saved in the same request");
+    assertCounts({ posts: 1, prod: mode === "production" ? 1 : 0, trial: mode === "trial" ? 1 : 0 }, mode);
   }
-  assertCounts({ prod: 0, trial: 0, uploads: 0, posts: 0 });
+});
+
+test("10b. adapting to Instagram saves a caption without footer or hashtags, with its scheduled date", async () => {
+  await seedLiSource();
+  const r = await adapt("srcLI", await newFileBody("save_only", { caption: "Adapted, no hashtags at all" }));
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const saved = post(r.body.post.id);
+  assert.equal(saved.platform, "Instagram");
+  assert.equal(saved.caption, "Adapted, no hashtags at all");
+  assert.ok(saved.scheduledDate);
+  assertCounts({ prod: 0, trial: 0, posts: 2 });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1077,10 +1084,9 @@ test("S19. same id with a changed request is refused; a refused request can be c
   assert.equal(b.status, 409);
   assert.equal(b.body.code, "SUBMISSION_ID_REUSED");
   assertCounts({ posts: 1 });
-  captionFails = true;
-  const bad = await upload({ mode: "save_only", extraFields: { submissionId: "sub-fixable-001" } });
-  assert.equal(bad.status, 422);
-  captionFails = false;
+  // A required field is still enforced: no media is refused.
+  const bad = await upload({ mode: "save_only", files: [], extraFields: { submissionId: "sub-fixable-001" } });
+  assert.equal(bad.status, 400);
   const fixed = await upload({ mode: "save_only", caption: `${IG_CAPTION} fixed`, extraFields: { submissionId: "sub-fixable-001" } });
   assert.equal(fixed.status, 201, "nothing was saved the first time, so the id is reusable");
   assertCounts({ posts: 2 });

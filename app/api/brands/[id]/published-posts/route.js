@@ -30,7 +30,6 @@ import {
   validateCollaboratorBrands,
   decorateCollaboration,
 } from "@/lib/published-post-collaborators";
-import { validateInstagramCaptionForBrand, captionRulesErrorBody } from "@/lib/instagram-caption-check";
 import {
   enforceLinkedInRetention,
   retentionResult,
@@ -201,7 +200,7 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   // multipart/form-data encodes every line break in a text field as CRLF
   // (HTML spec), so a caption typed as "a\n\nb" arrives as "a\r\n\r\nb".
   // Undo that transport artifact for Instagram so the caption is stored and
-  // sent to n8n exactly as checked. LinkedIn keeps its existing behaviour.
+  // sent to n8n exactly as typed. LinkedIn keeps its existing behaviour.
   const caption = platform === "Instagram" ? String(rawCaption).replace(/\r\n?/g, "\n") : rawCaption;
   
   const rawScheduledDate = formData.get("scheduledDate") || formData.get("scheduled_date") || "";
@@ -226,17 +225,6 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   }
   const collaboratorBrands = collaboratorCheck.brands;
 
-  // Instagram caption rules are a save gate (spacing, Brand footer, exactly 5
-  // hashtags). The server never rewrites the caption here: the client runs
-  // "Check caption" and the user applies the result. The footer is always the
-  // uploading (primary) brand's, never a collaborator's.
-  if (platform === "Instagram") {
-    const captionCheck = await validateInstagramCaptionForBrand(caption, id);
-    if (!captionCheck.ok) {
-      return NextResponse.json(captionRulesErrorBody(captionCheck), { status: 422 });
-    }
-  }
-  
   const mediaFiles = rawFiles.filter((f) => f && typeof f !== "string");
   if (mediaFiles.length === 0) {
     return NextResponse.json({ error: "At least one media file is required" }, { status: 400 });
