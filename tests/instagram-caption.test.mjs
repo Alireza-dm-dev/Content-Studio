@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CAPTION_RULES,
+  brandForbidsEmojis,
   buildCaptionBrandFooter,
   extractBrandFooterInfo,
   normalizeHashtag,
@@ -13,6 +14,7 @@ import {
   selectMostRelevantHashtags,
   splitLongParagraph,
   splitSentences,
+  stripNewEmojis,
   validateInstagramCaption,
 } from "../lib/instagram-caption.js";
 
@@ -221,3 +223,41 @@ test("smoke: no-AI padding uses only safe Brand sources (no prose fragments, no 
   assert.deepEqual(r.hashtags, ["#one", "#SmartCC", "#Iran", "#SAAS"]);
   assert.ok(r.warnings.some((w) => w.code === "HASHTAGS_INSUFFICIENT"));
 });
+
+// ── Emoji bans ───────────────────────────────────────────────────────────────
+test("emoji ban: only explicit, unqualified rules count", () => {
+  for (const rule of ["No emojis", "Do not use emojis.", "Don’t use any emoji", "Never include emojis in captions", "Avoid slang or emojis", "No hashtags in text, slang, or emojis", "Emojis", "Using emojis", "Emojis are not allowed", "Keep it emoji-free"]) {
+    assert.ok(brandForbidsEmojis({}, { contentDontRules: [rule] }), rule);
+  }
+  for (const rule of ["Avoid excessive emojis", "Don't overuse emojis", "No more than 2 emojis", "Avoid using emojis excessively", "No emojis in headlines", "Do not use emojis, except 📍", "Don't avoid emojis", "Avoid slang, but emojis are fine", "Avoid making exaggerated claims"]) {
+    assert.ok(!brandForbidsEmojis({}, { contentDontRules: [rule] }), rule);
+  }
+  assert.ok(brandForbidsEmojis({ brandTone: "Formal, no emojis" }, null));
+  assert.ok(brandForbidsEmojis({}, { notes: "Never use emojis." }));
+  assert.ok(!brandForbidsEmojis({}, { contentDoRules: ["Use emojis"] }));
+  assert.ok(!brandForbidsEmojis(CUCCTV, CUCCTV_TONE));
+});
+
+test("emoji ban: only new emojis are stripped; text symbols and typed emojis stay", () => {
+  assert.equal(stripNewEmojis("🔒 Stay safe ✅. Acme® 2026 © 👨‍👩‍👧 🇬🇧 👍🏽 1️⃣"), "Stay safe. Acme® 2026 ©");
+  assert.equal(stripNewEmojis("Hi 👋 there 🎉 and 👋", "Hi 👋"), "Hi 👋 there and");
+});
+
+test("emoji ban: plain footer; a legacy emoji footer is replaced, not stacked", () => {
+  const info = extractBrandFooterInfo({ ...CUCCTV, name: "CUCCTV 🔒" }, { ...CUCCTV_TONE, contentDontRules: ["No emojis"] });
+  const plain = "CUCCTV\nManchester, The Uk\ncucctv.co.uk\n01618506050";
+  assert.equal(buildCaptionBrandFooter(info), plain);
+  const tags = "#a1 #b2 #c3 #d4 #e5";
+  for (const old of [`CUCCTV 🔒\n${footerInfoLines()}`, plain]) {
+    const r = normalizeInstagramCaption(`Body text.\n\n${old}\n\n${tags}`, { footerInfo: info });
+    assert.equal(r.caption, `Body text.\n\n${plain}\n\n${tags}`);
+    assert.ok(validateInstagramCaption(r.caption, { footerInfo: info }).ok);
+  }
+  // other Brands keep the marked footer and carry no flag
+  assert.ok(!("noEmoji" in footerInfo));
+  assert.equal(buildCaptionBrandFooter(footerInfo), `CUCCTV\n${footerInfoLines()}`);
+});
+
+function footerInfoLines() {
+  return "📍 Manchester, The Uk\n🌐 cucctv.co.uk\n📞 01618506050";
+}

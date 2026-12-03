@@ -601,3 +601,51 @@ test("checkInstagramCaption can be driven directly with an injected client and k
   assert.deepEqual(out.ai.brandIssues, [{ type: "tone", detail: "Fine" }]);
   assert.ok(captionLib.validateInstagramCaption(out.normalizedCaption, { footerInfo: out.footerInfo }).ok);
 });
+
+// ── Brand-aware emojis ───────────────────────────────────────────────────────
+const EMOJI_BODY = "We install CCTV cameras across Manchester 👋";
+const EMOJI_TAGS = "#cctv #manchester #camera #security #alarm";
+const EMOJI_CAPTION = `${EMOJI_BODY}\n\n${EMOJI_TAGS}`;
+const plainFooterA = "CUCCTV\nManchester, The Uk\ncucctv.co.uk\n01618506050";
+function banEmojis() {
+  db.identities[0].jsonOutput = JSON.stringify({ brandToneInformationAndData: { contactInformation: "01618506050", contentDontRules: ["Do not use emojis"] } });
+}
+
+test("emojis: an eligible brand may receive relevant emojis in the suggestion", async () => {
+  reset();
+  aiReturns({ correctedBody: "📹 We install CCTV cameras across Manchester 👋" });
+  const r = await check(BRAND_A, { caption: EMOJI_CAPTION });
+  assert.equal(r.body.ai.status, "ok");
+  assert.equal(r.body.normalizedCaption, `📹 We install CCTV cameras across Manchester 👋\n\n${footerA}\n\n${EMOJI_TAGS}`);
+  assert.match(systemMsg(), /You may add a few relevant emojis/);
+  assert.match(systemMsg(), /NEVER add facts/);
+});
+
+test("emojis: a ban blocks new ones in body and footer, keeps typed ones, replaces a legacy footer", async () => {
+  reset();
+  banEmojis();
+  aiReturns({
+    correctedBody: "📹 We install CCTV cameras across Manchester 👋 🎉",
+    grammarIssues: [{ original: "cameras", suggestion: "cameras 📹", reason: "x" }],
+  });
+  const r = await check(BRAND_A, { caption: `${EMOJI_BODY}\n\n${footerA}\n\n${EMOJI_TAGS}` });
+  assert.equal(r.body.ai.status, "ok");
+  assert.equal(r.body.normalizedCaption, `${EMOJI_BODY}\n\n${plainFooterA}\n\n${EMOJI_TAGS}`);
+  assert.equal(r.body.ai.grammarIssues[0].suggestion, "cameras");
+  assert.equal(r.body.footerInfo.noEmoji, true);
+  assert.ok(r.body.validation.ok);
+  assert.match(systemMsg(), /forbids emojis/);
+  assert.match(userMsg(), /Content don'ts: Do not use emojis/);
+});
+
+test("emojis: under a ban a suggestion that drops a typed emoji is discarded; AI failure stays plain", async () => {
+  reset();
+  banEmojis();
+  aiReturns({ correctedBody: "We install CCTV cameras across Manchester." });
+  let r = await check(BRAND_A, { caption: EMOJI_CAPTION });
+  assert.equal(r.body.ai.status, "discarded");
+  assert.deepEqual(r.body.body, [EMOJI_BODY]);
+  aiFails();
+  r = await check(BRAND_A, { caption: EMOJI_CAPTION });
+  assert.equal(r.body.normalizedCaption, `${EMOJI_BODY}\n\n${plainFooterA}\n\n${EMOJI_TAGS}`);
+});
