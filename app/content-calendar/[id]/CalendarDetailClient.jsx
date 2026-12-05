@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import {
-  ArrowLeft, Pencil, Trash2, Check, X, ImageIcon, Video, Sparkles, Loader2, Download, AlertCircle, GripVertical, ChevronUp, ChevronDown,
+  ArrowLeft, Pencil, Trash2, Check, X, Plus, ImageIcon, Video, Sparkles, Loader2, Download, AlertCircle, GripVertical, ChevronUp, ChevronDown,
 } from "lucide-react";
 import {
   DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors,
@@ -93,7 +93,7 @@ const EDIT_SECTIONS = [
   },
 ];
 
-function EditPanel({ draft, onChange, onSave, onCancel, saving }) {
+function EditPanel({ draft, onChange, onSave, onCancel, saving, saveLabel = "Save Changes" }) {
   const [openSection, setOpenSection] = useState("Schedule");
 
   function set(key, val) { onChange({ ...draft, [key]: val }); }
@@ -173,7 +173,7 @@ function EditPanel({ draft, onChange, onSave, onCancel, saving }) {
       <div className="flex gap-2 pt-1">
         <button type="button" onClick={onSave} disabled={saving}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-60">
-          {saving ? "Saving…" : <><Check className="w-3 h-3" />Save Changes</>}
+          {saving ? "Saving…" : <><Check className="w-3 h-3" />{saveLabel}</>}
         </button>
         <button type="button" onClick={onCancel}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-border text-muted-foreground hover:text-foreground">
@@ -993,6 +993,10 @@ export default function CalendarDetailClient({ calendar, isAdmin = false }) {
   const [approving, setApproving] = useState(false);
   const [reordering, setReordering] = useState(false);
   const reorderGate = useRef(createReorderGate());
+  const [newDraft, setNewDraft] = useState(null); // unsaved hand-written post
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false); // synchronous double-submit guard
+  const canAddPost = isAdmin || calStatus === "draft"; // same rule as editing
 
   // Optimistic: the new order shows at once, the server derives the numbers and
   // its answer replaces ours; a failure puts the previous order back. Only one
@@ -1065,6 +1069,34 @@ export default function CalendarDetailClient({ calendar, isAdmin = false }) {
     ? `/brand-workspace?brandId=${calendar.brandId}`
     : "/content-calendar";
 
+  function startNewPost() {
+    const nextNumber = Math.max(0, ...posts.map(p => p.postNumber ?? 0)) + 1; // preview; the server assigns it
+    setNewDraft({ ...normalizePost({}, 0), postNumber: nextNumber });
+  }
+
+  async function saveNewPost() {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    try {
+      const res = await fetch(`/api/calendars/${calendar.id}/posts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newDraft),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Could not add the post.");
+      setPosts(prev => [...prev, data.post]);
+      setNewDraft(null);
+      toast.success("Post added.");
+    } catch (err) {
+      toast.error(err?.message || "Could not add the post."); // the draft stays open
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
   function handleUpdate(postId, updated) {
     setPosts(prev => prev.map(p => p.id === postId ? { ...p, ...updated } : p));
   }
@@ -1097,6 +1129,11 @@ export default function CalendarDetailClient({ calendar, isAdmin = false }) {
             {approving
               ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />Approving…</>
               : <><Check className="w-3.5 h-3.5" />Approve</>}
+          </Button>
+        )}
+        {canAddPost && (
+          <Button size="sm" variant="outline" onClick={startNewPost} disabled={!!newDraft || reordering} className="gap-1.5 shrink-0">
+            <Plus className="w-3.5 h-3.5" />Add Post
           </Button>
         )}
         <Button variant="outline" size="sm" onClick={() => setShowExport(true)}
@@ -1147,6 +1184,21 @@ export default function CalendarDetailClient({ calendar, isAdmin = false }) {
             Click ✎ to edit · Changes sync across all tabs
           </span>
         </div>
+
+        {/* Outside the table, so it also works on a calendar with no posts. */}
+        {newDraft && (
+          <div className="rounded-lg border border-border overflow-hidden mb-4" data-testid="new-post-panel">
+            <p className="px-4 pt-3 text-sm font-medium bg-primary/5">New post</p>
+            <EditPanel
+              draft={newDraft}
+              onChange={setNewDraft}
+              onSave={saveNewPost}
+              onCancel={() => { if (!creatingRef.current) setNewDraft(null); }}
+              saving={creating}
+              saveLabel="Add Post"
+            />
+          </div>
+        )}
 
         <CalendarTable
           posts={posts}

@@ -31,6 +31,14 @@ export async function PATCH(request, { params }) {
     return NextResponse.json({ success: false, error: "Invalid request body.", details: e.message }, { status: 400 });
   }
 
+  const sentHashtags = body?.hashtags;
+  if (
+    sentHashtags !== undefined && sentHashtags !== null && typeof sentHashtags !== "string" &&
+    !(Array.isArray(sentHashtags) && sentHashtags.every((t) => typeof t === "string"))
+  ) {
+    return NextResponse.json({ success: false, error: "hashtags must be text or a list of text." }, { status: 400 });
+  }
+
   // ── Carousel slide-count edits ────────────────────────────────────────────
   // When the edit changes how many slides Content Structure lists, the other
   // slide-based fields are brought into step (lib/calendar-slide-sync.js) and
@@ -55,12 +63,12 @@ export async function PATCH(request, { params }) {
     body = { ...body, ...slideSync.fields };
   }
 
-  // Normalize hashtags: accept array or space-separated string
+  // Hashtags: omitted (or null) keeps the saved ones; a list or space-separated
+  // string replaces them, and an empty one clears them. undefined = keep.
   const hashtags = (() => {
     const v = body.hashtags;
-    if (Array.isArray(v)) return v;
-    if (typeof v === "string" && v.trim()) return v.split(/[\s,]+/).filter(Boolean);
-    return [];
+    if (v === undefined || v === null) return undefined;
+    return (Array.isArray(v) ? v : v.split(/[\s,]+/)).filter((t) => t.trim());
   })();
 
   // Manual edits from the (legacy) hashtags/caption UI fields don't know about
@@ -79,7 +87,7 @@ export async function PATCH(request, { params }) {
     coreMessage: body.coreMessage ?? null,
     hookTitle:   body.hookTitle   ?? null,
     caption:     body.caption     ?? null,
-    hashtags,
+    hashtags:    hashtags ?? existingMeta.hashtags,
     hashtagsMergedIntoCaption: body.hashtagsMergedIntoCaption ?? existingMeta.hashtagsMergedIntoCaption ?? false,
     imageText:   body.imageText   ?? null,
     outputImageTextRequirements: body.outputImageTextRequirements ?? null,
@@ -123,7 +131,8 @@ export async function PATCH(request, { params }) {
         suggestedHook:           (body.hookTitle ?? body.suggestedHook)     ?? undefined,
         mainAngleAndCoreMessage: ([body.mainAngle, body.coreMessage].filter(Boolean).join(". ") || body.mainAngleAndCoreMessage) || undefined,
         suggestedCaption:        (body.caption ?? body.suggestedCaption)    ?? undefined,
-        hashtags:                hashtags.join(" ") || body.hashtags || undefined,
+        // Same convention as serializePostForSave: space-joined, null when empty.
+        hashtags:                hashtags === undefined ? undefined : hashtags.join(" ") || null,
         visualDirection:         body.visualDirection         ?? undefined,
         contentStructure:        body.contentStructure        ?? undefined,
         // Save outputImageTextRequirements to its own dedicated DB column
