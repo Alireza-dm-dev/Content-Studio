@@ -32,7 +32,7 @@ let writes;
 function reset() {
   db = {
     brands: [
-      { id: BRAND_A, name: "CUCCTV", website: "https://cucctv.co.uk/", businessLocation: "Manchester, The Uk", businessType: "Security installer", mainServicesOrProducts: "CCTV installation, alarm systems", brandTone: "Practical, trustworthy", targetAudience: "Homeowners", contentLanguage: "en", timezone: "Europe/London" },
+      { id: BRAND_A, name: "CUCCTV", website: "https://cucctv.co.uk/", businessLocation: "Manchester, The Uk", businessType: "Security installer", mainServicesOrProducts: "CCTV installation, alarm systems", brandTone: "Practical, trustworthy", publicPhone: "01618506050", targetAudience: "Homeowners", contentLanguage: "en", timezone: "Europe/London" },
       { id: BRAND_B, name: "Other Brand", website: "https://other.example", businessLocation: "Leeds", mainServicesOrProducts: "Bakery", contentLanguage: "en", timezone: "Europe/London" },
       { id: BRAND_FA, name: "Dr.Ebadian Clinic", website: "https://drebadian.com/", businessLocation: "تهران", mainServicesOrProducts: "مراقبت پوست", contentLanguage: "fa", timezone: "Asia/Tehran" },
     ],
@@ -648,4 +648,129 @@ test("emojis: under a ban a suggestion that drops a typed emoji is discarded; AI
   aiFails();
   r = await check(BRAND_A, { caption: EMOJI_CAPTION });
   assert.equal(r.body.normalizedCaption, `${EMOJI_BODY}\n\n${plainFooterA}\n\n${EMOJI_TAGS}`);
+});
+
+// ── Public phone ─────────────────────────────────────────────────────────────
+test("public phone: the suggestion uses the saved value, and a blank one omits the line", async () => {
+  reset();
+  aiFails();
+  currentUser = admin;
+  db.brands[0].publicPhone = "+44 20 7946 0958";
+  let r = await check(BRAND_A, { caption: EMOJI_CAPTION });
+  assert.ok(r.body.normalizedCaption.includes("\n📞 +44 20 7946 0958\n"));
+  assert.ok(!r.body.normalizedCaption.includes("01618506050"));
+  db.brands[0].publicPhone = null; // identity contact text still holds a number
+  r = await check(BRAND_A, { caption: EMOJI_CAPTION });
+  assert.equal(r.body.footerInfo.phone, "");
+  assert.ok(!r.body.normalizedCaption.includes("📞"));
+  assert.ok(!r.body.normalizedCaption.includes("01618506050"));
+});
+
+// ── Typed contact details survive the AI ─────────────────────────────────────
+const TAGS5 = "#cctv #manchester #camera #security #alarm";
+const SENTENCE = "We install security cameras for homes and small shops across the whole city.";
+
+async function checkWithAi(body, correctedBody, extra = {}) {
+  reset();
+  currentUser = admin;
+  aiReturns({ correctedBody, ...extra });
+  return (await check(BRAND_A, { caption: `${body}\n\n${TAGS5}` })).body;
+}
+async function assertTypedTextKept(body, aiBody, lost) {
+  const out = await checkWithAi(body, aiBody);
+  assert.equal(out.ai.status, "discarded", `${aiBody} → ${JSON.stringify(out.ai)}`);
+  assert.ok(out.ai.discardedReasons.some((r) => r.includes("contact details you typed") && r.includes(lost)), out.ai.discardedReasons.join(" | "));
+  assert.ok(out.normalizedCaption.startsWith(body), out.normalizedCaption);
+  assert.ok((out.normalizedCaption.match(/^CUCCTV$/gm) || []).length <= 1, "never a second footer");
+  return out;
+}
+
+test("contacts: an AI body that drops a typed phone is discarded and no footer is added", async () => {
+  const body = `${SENTENCE}\n\nCall 0161 000 0000 today.`;
+  const out = await assertTypedTextKept(body, `${SENTENCE}\n\nCall us today.`, "0161 000 0000");
+  assert.equal(out.normalizedCaption, `${body}\n\n${TAGS5}`);
+  // checking the result again changes nothing
+  aiReturns({ correctedBody: `${SENTENCE}\n\nCall us today.` });
+  assert.equal((await check(BRAND_A, { caption: out.normalizedCaption })).body.normalizedCaption, out.normalizedCaption);
+});
+
+test("contacts: substituting the Brand's Public phone is discarded", async () => {
+  const body = `${SENTENCE}\n\nCall 0161 000 0000 today.`;
+  const out = await assertTypedTextKept(body, `${SENTENCE}\n\nCall 01618506050 today.`, "0161 000 0000");
+  assert.equal(out.normalizedCaption, `${body}\n\n${TAGS5}`);
+  assert.ok(!out.normalizedCaption.includes("01618506050"));
+  // even when the Public phone is already typed, so nothing counts as "added"
+  const both = `${SENTENCE}\n\nOld line 0161 000 0000, new line 01618506050.`;
+  await assertTypedTextKept(both, `${SENTENCE}\n\nOld line 01618506050, new line 01618506050.`, "0161 000 0000");
+});
+
+test("contacts: removed or changed e-mails, links, websites and reformatted numbers are discarded", async () => {
+  const cases = [
+    ["Mail sales@cucctv.co.uk for a quote.", "Mail us for a quote.", "sales@cucctv.co.uk"],
+    ["Mail sales@cucctv.co.uk for a quote.", "Mail info@cucctv.co.uk for a quote.", "sales@cucctv.co.uk"],
+    ["See https://cucctv.co.uk/offers/night for details.", "See our website for details.", "https://cucctv.co.uk/offers/night"],
+    ["See https://cucctv.co.uk/offers/night for details.", "See https://cucctv.co.uk for details.", "https://cucctv.co.uk/offers/night"],
+    ["Visit www.cucctv.co.uk.", "Visit cucctv.co.uk.", "www.cucctv.co.uk"],
+    ["Book at shop.other-site.com/cameras today.", "Book online today.", "shop.other-site.com/cameras"],
+    ["cucctv.co.uk", "Our website.", "cucctv.co.uk"],
+    ["Call 0161 000 0000.", "Call 01610000000.", "0161 000 0000"],
+    ["تماس: ۰۹۱۲ ۱۲۳ ۴۵۶۷", "تماس: 0912 123 4567", "۰۹۱۲ ۱۲۳ ۴۵۶۷"],
+    ["Text +44 (0)7700 900123 now.", "Text +44 7700 900123 now.", "+44 (0)7700 900123"],
+  ];
+  for (const [line, changed, lost] of cases) {
+    const prefix = /[؀-ۿ]/.test(line) ? "ما دوربین نصب می‌کنیم." : SENTENCE;
+    const out = await assertTypedTextKept(`${prefix}\n\n${line}`, `${prefix}\n\n${changed}`, lost);
+    assert.ok(out.normalizedCaption.includes(line));
+    assert.equal(out.ai.grammarIssues.length, 0);
+  }
+});
+
+test("contacts: a grammar edit that keeps the details is applied", async () => {
+  const contacts = "Call 0161 000 0000, mail sales@cucctv.co.uk or see https://cucctv.co.uk/offers.";
+  const out = await checkWithAi(
+    `We instal security cameras for homes and small shop across the whole city.\n\n${contacts}`,
+    `${SENTENCE}\n\n${contacts}`,
+    { grammarIssues: [{ original: "instal", suggestion: "install", reason: "spelling" }] },
+  );
+  assert.equal(out.ai.status, "ok", out.ai.discardedReasons.join(" | "));
+  assert.equal(out.normalizedCaption, `${SENTENCE}\n\n${contacts}\n\n${TAGS5}`);
+  assert.equal(out.ai.grammarIssues.length, 1);
+  assert.ok(out.validation.ok);
+});
+
+test("contacts: grammar suggestions that would lose a detail are dropped, safe ones stay", async () => {
+  const body = `${SENTENCE}\n\nCall 0161 000 0000 or mail sales@cucctv.co.uk today.`;
+  const safe = [
+    { original: "today", suggestion: "today!", reason: "a" },
+    { original: "Call 0161 000 0000", suggestion: "Ring 0161 000 0000", reason: "b" },
+  ];
+  const unsafe = [
+    { original: "Call 0161 000 0000", suggestion: "Call us", reason: "drops" },
+    { original: "Call 0161 000 0000", suggestion: "Call 01618506050", reason: "public phone" },
+    { original: "0000", suggestion: "0001", reason: "fragment of the number" },
+    { original: "sales@cucctv", suggestion: "info@cucctv", reason: "fragment of the e-mail" },
+  ];
+  const out = await checkWithAi(body, body, { grammarIssues: [...safe, ...unsafe] });
+  assert.equal(out.ai.status, "ok");
+  assert.deepEqual(out.ai.grammarIssues, safe);
+  assert.equal(out.normalizedCaption, `${body}\n\n${TAGS5}`);
+});
+
+test("contacts: ordinary corrections are not mistaken for contact changes", () => {
+  for (const [before, after] of [
+    ["Open 2025 - 2026 for everyone.", "Open 2025–2026 for everyone."],
+    ["We are open today.visit us soon.", "We are open today. Visit us soon."],
+    ["Great cameras,e.g night vision.", "Great cameras, e.g. night vision."],
+    ["call 0161 000 0000 now", "Call 0161 000 0000 now."],
+    ["Visit cucctv.co.uk,today", "Visit cucctv.co.uk, today."],
+    ["visit www.cucctv.co.uk", "Visit www.cucctv.co.uk."],
+    ["Book (see https://cucctv.co.uk/offers) now", "Book (see https://cucctv.co.uk/offers). Now!"],
+    ["We have 5 offers and 120 cameras.", "We have 5 offers and 120 cameras!"],
+  ]) {
+    assert.deepEqual(checkLib.guardAiBody(before, after), { accepted: true, reasons: [] }, before);
+  }
+  // links the AI invents are still rejected, with or without punctuation
+  for (const after of ["Visit us at evil.com.", "Visit us, www.evil.example, today.", "Visit cucctv.co.uk/free now."]) {
+    assert.equal(checkLib.guardAiBody("Visit cucctv.co.uk now.", `Visit cucctv.co.uk now. ${after}`).accepted, false, after);
+  }
 });

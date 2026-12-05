@@ -612,6 +612,7 @@ export default function BrandDetailClient({ brand: initialBrand, initialFiles, i
   const [form, setForm] = useState({
     name: initialBrand.name ?? "",
     website: initialBrand.website ?? "",
+    publicPhone: initialBrand.publicPhone ?? "",
     instagramPage: initialBrand.instagramPage ?? "",
     linkedinPage: initialBrand.linkedinPage ?? "",
     facebookPage: initialBrand.facebookPage ?? "",
@@ -735,6 +736,12 @@ export default function BrandDetailClient({ brand: initialBrand, initialFiles, i
               <input name="website" value={form.website} onChange={handleChange} placeholder="https://..." style={inputStyle} />
             </FieldRow>
           </FieldGrid>
+          <FieldRow label="Public phone (optional)">
+            <input name="publicPhone" type="tel" value={form.publicPhone} onChange={handleChange} placeholder="+44 20 7946 0958" style={inputStyle} />
+            <div style={{ ...lbl, marginTop: 5, color: "var(--sketch-ink-faint)", fontSize: 9, lineHeight: 1.4 }}>
+              Used in Instagram Check Caption suggestions. Leave blank to omit.
+            </div>
+          </FieldRow>
           <FieldRow label="Timezone">
             <BrandTimezoneField
               value={form.timezone}

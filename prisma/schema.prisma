@@ -11,6 +11,7 @@ model Brand {
   id                     String   @id @default(cuid())
   name                   String
   website                String?
+  publicPhone            String?
   instagramPage          String?
   linkedinPage           String?
   facebookPage           String?

@@ -388,6 +388,40 @@ test("Brand PATCH stores a valid timezone, rejects invalid ones, honours access"
   assert.equal(db.brands.van.timezone, "Europe/London");
 });
 
+test("Brand PATCH public phone: trims, preserves when omitted, clears blanks, validates, honours access", async () => {
+  resetDb();
+  const patch = async (body) => {
+    const res = await brandRoute.PATCH(
+      new Request("http://x", { method: "PATCH", body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: "van" }) },
+    );
+    return { status: res.status, json: await res.json() };
+  };
+  let r = await patch({ publicPhone: "  +44 (0)20 7946-0958  " });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.publicPhone, "+44 (0)20 7946-0958");
+  r = await patch({ name: "Van Co" }); // omitted → unchanged
+  assert.equal(db.brandUpdates.at(-1).publicPhone, undefined);
+  assert.equal(db.brands.van.publicPhone, "+44 (0)20 7946-0958");
+  const writes = db.brandUpdates.length;
+  for (const bad of ["call us", "123", 5551234567]) {
+    r = await patch({ name: "Van Co", publicPhone: bad });
+    assert.equal(r.status, 400, String(bad));
+    assert.match(r.json.error, /valid public phone/);
+  }
+  assert.equal(db.brandUpdates.length, writes);
+  for (const blank of ["   ", null]) {
+    db.brands.van.publicPhone = "01618506050";
+    r = await patch({ publicPhone: blank });
+    assert.equal(r.status, 200);
+    assert.equal(db.brands.van.publicPhone, null);
+  }
+  db.access = { ok: false, status: 403, error: "Forbidden" };
+  r = await patch({ publicPhone: "01618506050" });
+  assert.equal(r.status, 403);
+  assert.equal(db.brands.van.publicPhone, null);
+});
+
 test("changing a brand timezone does not rewrite stored instants (only display changes)", async () => {
   resetDb();
   await patchPost("uk", "ig1", { scheduledDate: "2026-07-15T10:00" });

@@ -16,9 +16,10 @@ import {
   splitSentences,
   stripNewEmojis,
   validateInstagramCaption,
+  validatePublicPhone,
 } from "../lib/instagram-caption.js";
 
-const CUCCTV = { name: "CUCCTV", website: "https://cucctv.co.uk/", businessLocation: "Manchester, The Uk" };
+const CUCCTV = { name: "CUCCTV", website: "https://cucctv.co.uk/", businessLocation: "Manchester, The Uk", publicPhone: "01618506050" };
 const CUCCTV_TONE = { contactInformation: "Contact: 01618506050, Website: cucctv.co.uk" };
 const footerInfo = extractBrandFooterInfo(CUCCTV, CUCCTV_TONE);
 const hashtagContext = { brandName: "CUCCTV", mainServicesOrProducts: "CCTV installation, alarm systems", businessLocation: "Manchester" };
@@ -98,7 +99,7 @@ test("13. missing Brand fields are omitted; name-only when nothing else is store
   assert.equal(extractBrandFooterInfo(null, null).name, "");
 });
 
-test("14. footer is never duplicated: existing footer rebuilt, contact already in the CTA omitted", () => {
+test("14. footer is never duplicated: existing footer rebuilt, a CTA with contacts gets none", () => {
   const once = normalizeInstagramCaption("Tip.\n\n#a1 #b2 #c3 #d4 #e5", { footerInfo, hashtagContext }).caption;
   const doubled = once.replace("\n\n#a1", `\n\n${blocks(once)[1]}\n\n#a1`); // footer pasted twice
   const r = normalizeInstagramCaption(doubled, { footerInfo, hashtagContext });
@@ -107,7 +108,8 @@ test("14. footer is never duplicated: existing footer rebuilt, contact already i
 
   const cta = "Tip.\n\nCall 0161 850 6050 or visit cucctv.co.uk to book.\n\n#cctv #alarm";
   const r2 = normalizeInstagramCaption(cta, { footerInfo, hashtagContext });
-  assert.equal(blocks(r2.caption).at(-2), "CUCCTV\n📍 Manchester, The Uk");
+  assert.equal(blocks(r2.caption).at(-2), "Call 0161 850 6050 or visit cucctv.co.uk to book.");
+  assert.ok(!r2.caption.includes("CUCCTV\n"));
   assert.ok(validateInstagramCaption(r2.caption, { footerInfo }).ok);
 });
 
@@ -261,3 +263,121 @@ test("emoji ban: plain footer; a legacy emoji footer is replaced, not stacked", 
 function footerInfoLines() {
   return "📍 Manchester, The Uk\n🌐 cucctv.co.uk\n📞 01618506050";
 }
+
+// ── Public phone ─────────────────────────────────────────────────────────────
+test("public phone: it is the only source of the footer's phone line", () => {
+  const brand = { ...CUCCTV, publicPhone: "+44 (0)161 000 1111" };
+  const info = extractBrandFooterInfo(brand, CUCCTV_TONE);
+  assert.equal(info.phone, "+44 (0)161 000 1111");
+  const caption = normalizeInstagramCaption("Tip.\n\n#a1 #b2 #c3 #d4 #e5", { footerInfo: info }).caption;
+  assert.ok(caption.includes("\n📞 +44 (0)161 000 1111\n"));
+  assert.ok(!caption.includes("01618506050"));
+  for (const publicPhone of [null, undefined, "", "   "]) {
+    const blank = extractBrandFooterInfo({ ...CUCCTV, publicPhone }, CUCCTV_TONE);
+    assert.equal(blank.phone, "");
+    assert.equal(buildCaptionBrandFooter(blank), "CUCCTV\n📍 Manchester, The Uk\n🌐 cucctv.co.uk");
+  }
+});
+
+test("public phone: numbers already typed in a caption are preserved", () => {
+  const tags = "#a1 #b2 #c3 #d4 #e5";
+  for (const publicPhone of [null, "+44 20 7946 0958"]) {
+    const info = extractBrandFooterInfo({ ...CUCCTV, publicPhone }, CUCCTV_TONE);
+    for (const typed of ["Call 0161 000 0000 today.", "CUCCTV\n📞 01618506050", "Phone: ۰۲۱-۱۲۳۴۵۶۷۸"]) {
+      const once = normalizeInstagramCaption(`Tip.\n\n${typed}\n\n${tags}`, { footerInfo: info }).caption;
+      assert.ok(once.includes(typed), `${publicPhone}: ${once}`);
+      assert.equal(normalizeInstagramCaption(once, { footerInfo: info }).caption, once);
+    }
+  }
+});
+
+test("public phone: validation trims, clears blanks and allows international formats", () => {
+  for (const ok of ["01618506050", "+44 20 7946 0958", "+44 (0)20 7946-0958", "(+1) 604.555.0123", "0044 20 7946 0958", "+98 ۲۱ ۱۲۳۴ ۵۶۷۸", "555 0123", "+44\u00a020\u20117946\u20110958"]) {
+    assert.deepEqual(validatePublicPhone(`  ${ok} `), { ok: true, value: ok }, ok);
+  }
+  for (const blank of [null, "", "   "]) assert.deepEqual(validatePublicPhone(blank), { ok: true, value: null });
+  for (const bad of ["call us", "123456", "1234567890123456", "+44 20 7946 0958 ext. 2", "0161 850 6050\n0161 000 0000", "44+2079460958", "info@x.co.uk", "-------", 1618506050, {}, undefined]) {
+    assert.equal(validatePublicPhone(bad).ok, false, String(bad));
+  }
+});
+
+// ── Existing contact details ─────────────────────────────────────────────────
+const SHOP = { name: "Acme", website: "https://www.acme.example/", businessLocation: "Leeds", publicPhone: "+44 20 7946 0958" };
+const shopInfo = extractBrandFooterInfo(SHOP, { contactInformation: "hello@acme.example" });
+const TAGS5 = "#a1 #b2 #c3 #d4 #e5";
+const normalizeShop = (text, info = shopInfo) => normalizeInstagramCaption(text, { footerInfo: info }).caption;
+
+function assertKept(body, info = shopInfo) {
+  const input = `${body}\n\n${TAGS5}`;
+  assert.equal(normalizeShop(input, info), input, "no footer added, text unchanged");
+  assert.equal(normalizeShop(normalizeShop(input, info), info), input, "stable on a second check");
+  const v = validateInstagramCaption(input, { footerInfo: info });
+  assert.deepEqual(v.failures, [], body);
+  assert.equal(parseInstagramCaption(input, info).body, body, "contact text stays in the reviewed body");
+}
+
+test("existing contacts: an older footer with another number is preserved", () => {
+  assertKept("Tip.\n\nAcme\n📍 Leeds\n🌐 acme.example\n📞 0113 000 0000\n✉️ hello@acme.example");
+  assertKept("Tip.\n\nAcme\n📞 01618506050", extractBrandFooterInfo({ ...SHOP, publicPhone: null }, {}));
+});
+
+test("existing contacts: a reformatted or different typed phone gets no second footer", () => {
+  for (const typed of [
+    "Acme\n📍 Leeds\n🌐 acme.example\n📞 +442079460958\n✉️ hello@acme.example",
+    "Call 020-7946-0958.",
+    "Call us on 0161 850 6050 today.",
+    "+98 21 1234 5678",
+    "تلفن: ۰۲۱-۱۲۳۴۵۶۷۸",
+    "واتساپ ٠٩١٢ ١٢٣ ٤٥٦٧",
+    "۰۹۱۲۱۲۳۴۵۶۷",
+    "(604) 555-0123",
+    "Phone: 555 0123",
+    "☎️ 5550 1234",
+    "(0113) 496 0000",
+    "0044 20 7946 0958",
+  ]) assertKept(`Tip.\n\n${typed}`);
+});
+
+test("existing contacts: earlier paragraphs, e-mails and a standalone website count", () => {
+  assertKept("Call 020 7946 0958 for details.\n\nBook your visit today.");
+  assertKept("📞 +44 20 7946 0958\n\nBook your visit today.");
+  assertKept("Write to sales@other.example today.\n\nBook your visit.");
+  for (const site of ["acme.example", "🌐 www.acme.example", "https://acme.example/", "Website: acme.example", "Visit us at acme.example."]) {
+    assertKept(`${site}\n\nBook your visit today.`);
+  }
+});
+
+test("no contact details: links, order IDs, model numbers and dates still get the footer", () => {
+  for (const body of [
+    "A short tip.",
+    "See https://www.acme.example/products/0161850605 today.",
+    "New page: acme.example/cameras",
+    "Order 0012345678 has shipped.",
+    "Order number: 0012345678 is ready.",
+    "Your order 123456789 is ready.",
+    "Ref: 07700900123 and ID 0123456789.",
+    "Model DS-2CD2143G2 and SM-0123456789 in stock.",
+    "Model 0123456789X is new.",
+    "Barcode 0123456789012 on the box.",
+    "کد سفارش: ۰۱۲۳۴۵۶۷۸۹",
+    "Offer runs 01.12.2026 - 05.12.2026.",
+    "Over 1,000,000 views in 2025 - 2026.",
+    "Read more on acme.example this week.",
+  ]) {
+    // (a mention of the domain in the last paragraph still trims the website line)
+    const footer = buildCaptionBrandFooter(shopInfo, { precedingText: body });
+    assert.ok(footer.includes("📞 +44 20 7946 0958"), body);
+    const out = normalizeShop(`${body}\n\n${TAGS5}`);
+    assert.equal(out, `${body}\n\n${footer}\n\n${TAGS5}`, body);
+    assert.equal(normalizeShop(out), out, `second check: ${body}`);
+    assert.ok(validateInstagramCaption(out, { footerInfo: shopInfo }).ok);
+    assert.ok(validateInstagramCaption(`${body}\n\n${TAGS5}`, { footerInfo: shopInfo }).failures.some((f) => f.code === "FOOTER_MISSING"));
+  }
+});
+
+test("existing contacts: our current footer is still refreshed, never stacked", () => {
+  const footer = buildCaptionBrandFooter(shopInfo);
+  const out = normalizeShop(`Tip.\n\n${footer}\n\n${footer}\n\n${TAGS5}`);
+  assert.equal(out, `Tip.\n\n${footer}\n\n${TAGS5}`);
+  assert.equal(normalizeShop(out), out);
+});

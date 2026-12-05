@@ -6,6 +6,7 @@ import path from "path";
 import { removeBrandKnowledgeDir } from "@/lib/brand-knowledge-storage";
 import { removeBrandStoryDir } from "@/lib/story-content-storage";
 import { validateTimezoneInput } from "@/lib/timezone";
+import { validatePublicPhone } from "@/lib/instagram-caption";
 import { normalizeLanguageCode, isSupportedLanguageCode } from "@/lib/content-language";
 
 export async function GET(request, { params }) {
@@ -56,6 +57,15 @@ export async function PATCH(request, { params }) {
     }
     timezone = tzCheck.value;
   }
+  // Omitted → unchanged; blank → cleared.
+  let publicPhone;
+  if ("publicPhone" in body) {
+    const phoneCheck = validatePublicPhone(body.publicPhone);
+    if (!phoneCheck.ok) {
+      return NextResponse.json({ success: false, error: phoneCheck.error }, { status: 400 });
+    }
+    publicPhone = phoneCheck.value;
+  }
   const updateData = {
     name, website, instagramPage, linkedinPage, facebookPage,
     businessLocation, businessType, mainServicesOrProducts,
@@ -65,6 +75,7 @@ export async function PATCH(request, { params }) {
     updateData.contentLanguage = normalizeLanguageCode(contentLanguage);
   }
   if ("timezone" in body) updateData.timezone = timezone;
+  if ("publicPhone" in body) updateData.publicPhone = publicPhone;
   const brand = await prisma.brand.update({
     where: { id },
     data: updateData,
