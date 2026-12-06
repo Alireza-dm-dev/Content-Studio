@@ -407,6 +407,13 @@ model PublishedPost {
   brand         Brand     @relation(fields: [brandId], references: [id], onDelete: Cascade)
   postType      String
   caption       String?
+  // Optional Instagram post title (null = none). Sent to n8n as top-level
+  // "Title" for Instagram payloads only.
+  title         String?
+  // Instagram post ID reported back by n8n after a successful publication.
+  // Written ONLY by POST /api/n8n/published-post-callback (write-once); never
+  // set by ordinary create/edit requests. Never part of the n8n payload.
+  callback_post_id String?
   platform      String    @default("Instagram")
   status        String    @default("draft")
   scheduledDate DateTime?

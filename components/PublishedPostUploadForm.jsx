@@ -52,6 +52,7 @@ const fieldStyle = {
 export default function PublishedPostUploadForm({ brandId, brandTimezone, onCreated, onCancel }) {
   const [postType, setPostType] = useState("static");
   const [platform, setPlatform] = useState("Instagram");
+  const [title, setTitle] = useState("");
   const [caption, setCaption] = useState("");
   const [scheduledDate, setScheduledDate] = useState("");
   const [notes, setNotes] = useState("");
@@ -143,6 +144,7 @@ export default function PublishedPostUploadForm({ brandId, brandTimezone, onCrea
       fd.append("postType", postType);
       fd.append("platform", platform || "Instagram");
       fd.append("caption", caption);
+      if (isInstagram) fd.append("title", title);
 
       if (scheduledDate) {
         // Sent as a bare wall-clock value; the server interprets it in the
@@ -315,6 +317,20 @@ export default function PublishedPostUploadForm({ brandId, brandTimezone, onCrea
             style={fieldStyle}
           />
         </div>
+
+        {isInstagram && (
+          <div>
+            <div style={{ ...lbl, marginBottom: 4 }}>Title (Optional)</div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              maxLength={200}
+              dir="auto"
+              style={fieldStyle}
+            />
+          </div>
+        )}
 
         {/* Caption */}
         <div>

@@ -10,6 +10,10 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/me",
 ]);
 
+// Machine-to-machine callback from n8n. Exactly this path and method bypass the
+// session check; the route itself requires the N8N_CALLBACK_SECRET bearer token.
+const N8N_CALLBACK_PATH = "/api/n8n/published-post-callback";
+
 const PUBLIC_ROOT_ASSETS = new Set([
   "/favicon.ico",
   "/file.svg",
@@ -187,6 +191,11 @@ export async function proxy(request) {
   const method = request.method;
 
   // Allowlist — pass through without auth
+  if (
+    method === "POST" && pathname === N8N_CALLBACK_PATH
+  ) {
+    return NextResponse.next();
+  }
   if (
     PUBLIC_PATHS.has(pathname) ||
     PUBLIC_ROOT_ASSETS.has(pathname) ||
