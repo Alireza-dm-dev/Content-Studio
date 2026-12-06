@@ -59,6 +59,7 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
 
   // Edit form state
   const [editCaption, setEditCaption] = useState(post.caption || "");
+  const [editTitle, setEditTitle] = useState(post.title || "");
   const [editPlatform, setEditPlatform] = useState(post.platform || "Instagram");
   const [editPostType, setEditPostType] = useState(post.postType || "static");
   // Server-built Brand-local schedule only (refetched if missing) — never a
@@ -212,6 +213,7 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
 
   function handleEdit() {
     setEditCaption(post.caption || "");
+    setEditTitle(post.title || "");
     setEditPlatform(post.platform || "Instagram");
     setEditPostType(post.postType || "static");
     setEditScheduledDate(initialScheduledLocal);
@@ -242,6 +244,9 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
         notes: editNotes,
         status: editStatus,
       };
+      if (String(editPlatform || "").trim().toLowerCase() === "instagram") {
+        body.title = editTitle;
+      }
       const res = await fetch(`/api/brands/${brandId}/published-posts/${post.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -672,6 +677,18 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
         <div style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: 14 }}>
           {editing ? (
             <>
+              {String(editPlatform || "").trim().toLowerCase() === "instagram" && (
+                <EditField label="Title (Optional)">
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    maxLength={200}
+                    dir="auto"
+                    style={fieldStyle}
+                  />
+                </EditField>
+              )}
               <EditField label="Caption">
                 <textarea
                   value={editCaption}
@@ -840,6 +857,24 @@ export default function PostDetailModal({ post, brandId, brandTimezone, readOnly
                 )}
                 {post.notes && <InfoField label="Notes" value={post.notes} />}
               </div>
+
+              {/* Title (Instagram, optional) */}
+              {isInstagramPost && post.title && (
+                <div>
+                  <div style={{ ...lbl, marginBottom: 4 }}>Title</div>
+                  <div dir="auto" style={{ fontSize: 14, fontWeight: 600 }}>{post.title}</div>
+                </div>
+              )}
+
+              {/* Instagram post ID reported by n8n (read-only) */}
+              {isInstagramPost && post.callback_post_id && (
+                <div>
+                  <div style={{ ...lbl, marginBottom: 4 }}>Instagram Post ID</div>
+                  <div style={{ fontSize: 13, fontFamily: "monospace", wordBreak: "break-all" }}>
+                    {post.callback_post_id}
+                  </div>
+                </div>
+              )}
 
               {/* Caption */}
               {post.caption && (

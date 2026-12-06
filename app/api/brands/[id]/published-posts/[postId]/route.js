@@ -4,6 +4,7 @@ import { requireBrandAccess, getAccessibleBrandIds } from "@/lib/brand-access";
 import {
   deletePublishedPostFiles,
   buildN8nPayload,
+  parsePostTitle,
   buildRemoteAwareMedia,
   safeParseJson,
   isCanonicalMediaUrl,
@@ -345,6 +346,15 @@ export async function POST(request, { params }) {
 
     if (body.caption !== undefined) {
       updateData.caption = body.caption || null;
+    }
+
+    // Optional title: omitted → keep existing; blank/null → clear.
+    if (body.title !== undefined) {
+      const titleParse = parsePostTitle(body.title);
+      if (!titleParse.ok) {
+        return NextResponse.json({ error: titleParse.error }, { status: 400 });
+      }
+      updateData.title = titleParse.value;
     }
 
     if (body.scheduledDate !== undefined) {

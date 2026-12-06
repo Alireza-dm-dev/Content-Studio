@@ -9,6 +9,7 @@ import {
   normalizePostType,
   getMediaTypeFromMime,
   buildN8nPayload,
+  parsePostTitle,
   deletePublishedPostFiles,
   normalizePublishedPostPlatform,
   serializePublishedPost,
@@ -187,6 +188,12 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
       { error: "Unsupported platform. Must be Instagram or LinkedIn." },
       { status: 400 }
     );
+  }
+
+  // Optional Instagram title: blank → null; ignored for other platforms.
+  const titleParse = platform === "Instagram" ? parsePostTitle(formData.get("title")) : { ok: true, value: null };
+  if (!titleParse.ok) {
+    return NextResponse.json({ error: titleParse.error }, { status: 400 });
   }
 
   // Per-post publishing mode (V1.3.56). Absent → Production (existing
@@ -465,6 +472,7 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
           brandId: id,
           postType,
           caption: caption || null,
+          title: titleParse.value,
           platform,
           status,
           scheduledDate,
