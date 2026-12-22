@@ -14,11 +14,14 @@ import {
   normalizePublishedPostPlatform,
   serializePublishedPost,
   serializePublishedPosts,
+  GBP_PLATFORM,
   MAX_FILE_SIZE,
   POST_TYPE_STATIC,
   POST_TYPE_CAROUSEL,
   POST_TYPE_REEL,
 } from "@/lib/published-post-utils";
+import { validateGbpImageUpload } from "@/lib/gbp-image-validation";
+import { resolveGbpPostType, gbpTitleViolation, GBP_COVER_ERROR } from "@/lib/gbp-post-rules";
 import { PUBLISHED_POST_ORDER_BY } from "@/lib/published-post-order";
 import { sendPublishedPostToN8n } from "@/lib/published-post-webhook";
 import { uploadPublishedPostMedia, isCanonicalMediaUrl } from "@/lib/published-post-remote-media";
@@ -36,6 +39,7 @@ import {
   retentionResult,
   LINKEDIN_RETENTION_REMOVED_MESSAGE,
 } from "@/lib/linkedin-retention";
+import { enforceGbpRetention } from "@/lib/gbp-retention";
 import {
   parseCreatePublishingMode,
   uploadTrialBinding,
@@ -132,6 +136,17 @@ async function enforcePublishedPostsLimit(brandId) {
   }
 }
 
+// Google Business Profile only: independent per-Brand limit (lib/gbp-retention.js).
+// The post being created is exempt; nothing here sends an n8n delete webhook.
+async function gbpRetentionAfterCreate(platform, brandId, brand, currentPostId) {
+  if (platform !== GBP_PLATFORM) return null;
+  const { deletedIds } = await enforceGbpRetention(brandId, {
+    timeZone: brand.timezone ?? null,
+    protectIds: [currentPostId],
+  });
+  return { deletedIds };
+}
+
 // Duplicate-submission protection wraps the create (see lib/submission-guard).
 export async function POST(request, ctx) {
   return createPublishedPost(request, ctx);
@@ -185,9 +200,18 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   const platform = normalizePublishedPostPlatform(rawPlatform);
   if (!platform) {
     return NextResponse.json(
-      { error: "Unsupported platform. Must be Instagram or LinkedIn." },
+      { error: "Unsupported platform. Must be Instagram, LinkedIn or Google Business Profile." },
       { status: 400 }
     );
+  }
+  const isGbp = platform === GBP_PLATFORM;
+
+  // Google Business Profile has no title: refuse one rather than drop it silently.
+  if (isGbp) {
+    const titleViolation = gbpTitleViolation(formData.get("title"));
+    if (titleViolation) {
+      return NextResponse.json({ error: titleViolation.error, code: titleViolation.code }, { status: 400 });
+    }
   }
 
   // Optional Instagram title: blank → null; ignored for other platforms.
@@ -208,7 +232,7 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   // (HTML spec), so a caption typed as "a\n\nb" arrives as "a\r\n\r\nb".
   // Undo that transport artifact for Instagram so the caption is stored and
   // sent to n8n exactly as typed. LinkedIn keeps its existing behaviour.
-  const caption = platform === "Instagram" ? String(rawCaption).replace(/\r\n?/g, "\n") : rawCaption;
+  const caption = platform === "Instagram" || isGbp ? String(rawCaption).replace(/\r\n?/g, "\n") : rawCaption;
   
   const rawScheduledDate = formData.get("scheduledDate") || formData.get("scheduled_date") || "";
   const notes = formData.get("notes") || "";
@@ -233,11 +257,18 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   const collaboratorBrands = collaboratorCheck.brands;
 
   const mediaFiles = rawFiles.filter((f) => f && typeof f !== "string");
-  if (mediaFiles.length === 0) {
+  // GBP reports a missing file through its own structured validation below.
+  if (mediaFiles.length === 0 && !isGbp) {
     return NextResponse.json({ error: "At least one media file is required" }, { status: 400 });
   }
 
-  const postType = normalizePostType(rawPostType);
+  // GBP is always the internal static (single image) type; any other requested
+  // type is refused instead of being converted.
+  const gbpPostType = isGbp ? resolveGbpPostType(rawPostType) : null;
+  if (gbpPostType && !gbpPostType.ok) {
+    return NextResponse.json({ error: gbpPostType.error, code: gbpPostType.code }, { status: 400 });
+  }
+  const postType = gbpPostType ? gbpPostType.postType : normalizePostType(rawPostType);
   if (!postType) {
     return NextResponse.json({
       error: "Invalid postType. Must be one of: static, carousel, reel (or video mapped to reel)",
@@ -258,6 +289,18 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
     scheduledDate = parsed.date;
+  }
+
+  // ── Google Business Profile: cover refused, then the image itself ───────────
+  // Runs before any file is written, any row is created or any service is called.
+  if (isGbp) {
+    if (!isNoFile(thumbnailFile)) {
+      return NextResponse.json({ error: GBP_COVER_ERROR, code: "COVER_NOT_SUPPORTED" }, { status: 400 });
+    }
+    const gbpImage = await validateGbpImageUpload(mediaFiles);
+    if (!gbpImage.ok) {
+      return NextResponse.json({ error: gbpImage.error, code: gbpImage.code }, { status: gbpImage.status });
+    }
   }
 
   // ── Platform + postType specific validation ──────────────────────────────────
@@ -554,7 +597,8 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
   // Media stays local; public upload is deferred until an explicit Send to n8n
   // or "Upload Media & Run Trial" needs it.
   if (publishingMode === PUBLISHING_MODE_SAVE_ONLY) {
-    await enforcePublishedPostsLimit(id);
+    if (!isGbp) await enforcePublishedPostsLimit(id); // GBP has its own retention; never trim Instagram on a GBP create
+    const gbpRetention = await gbpRetentionAfterCreate(platform, id, brand, result.id);
     const savedPost = decorateCollaboration(
       serializePublishedPost(result, { brandTimezone: brand.timezone ?? null }),
       {
@@ -570,6 +614,7 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
         webhookResult: { success: null, skipped: true, code: PRODUCTION_DELIVERY_SKIPPED_CODE, deliveryMode: publishingMode, message: PRODUCTION_DELIVERY_SKIPPED_MESSAGE },
         remoteResult: null,
         linkedInRetention,
+        ...(gbpRetention ? { gbpRetention } : {}),
       },
       { status: 201 },
     );
@@ -726,7 +771,8 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
     });
   }
 
-  await enforcePublishedPostsLimit(id);
+  if (!isGbp) await enforcePublishedPostsLimit(id); // GBP has its own retention; never trim Instagram on a GBP create
+  const gbpRetention = await gbpRetentionAfterCreate(platform, id, brand, result.id);
 
   const createdPost = decorateCollaboration(
     serializePublishedPost(result, { brandTimezone: brand.timezone ?? null }),
@@ -743,6 +789,7 @@ async function createPublishedPost(request, { params }, preParsed = {}) {
       webhookResult,
       remoteResult,
       linkedInRetention,
+      ...(gbpRetention ? { gbpRetention } : {}),
       ...(modeParse.explicit ? { publishingMode } : {}),
       ...(trial ? { trial } : {}),
     },

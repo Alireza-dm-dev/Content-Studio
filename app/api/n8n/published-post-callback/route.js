@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
+import { GBP_PLATFORM } from "@/lib/gbp-constants";
+import { isValidGbpCallbackId } from "@/lib/gbp-callback-id";
 
-// Machine-to-machine callback: n8n reports the Instagram post ID after a
-// successful publication. Session auth is bypassed for exactly this path in
+// Machine-to-machine callback: n8n reports the external post ID (Instagram
+// media ID, or Google Business Profile post resource name) after a successful
+// publication. Session auth is bypassed for exactly this path in
 // proxy.js, so this route authenticates itself with N8N_CALLBACK_SECRET.
 // It writes ONLY PublishedPost.callback_post_id, once (write-once, atomic).
 
@@ -31,6 +34,17 @@ function bearerToken(request) {
   const match = /^Bearer ([^\s]+)$/i.exec(header.trim());
   return match ? match[1] : null;
 }
+
+// Instagram's rule is unchanged. Google Business Profile IDs are opaque
+// resource names that contain '/' (see lib/gbp-callback-id.js).
+function validCallbackIdFor(platform, value) {
+  return platform === GBP_PLATFORM
+    ? isValidGbpCallbackId(value)
+    : validId(value, MAX_CALLBACK_ID_LENGTH);
+}
+
+const CALLBACK_ID_ERROR =
+  "callback_post_id must be a non-empty string (max 64 characters; letters, digits, '.', '_' or '-').";
 
 function validId(value, max) {
   return (
@@ -85,11 +99,10 @@ export async function POST(request) {
   if (!validId(postCuid, MAX_POST_CUID_LENGTH)) {
     return json({ error: "post_cuid must be a non-empty string (max 64 characters)." }, 400);
   }
-  if (!validId(callbackPostId, MAX_CALLBACK_ID_LENGTH)) {
-    return json(
-      { error: "callback_post_id must be a non-empty string (max 64 characters; letters, digits, '.', '_' or '-')." },
-      400,
-    );
+  // The platform is only known after the lookup, so here accept anything
+  // either platform could own; the platform-specific rule is applied below.
+  if (!validCallbackIdFor("Instagram", callbackPostId) && !validCallbackIdFor(GBP_PLATFORM, callbackPostId)) {
+    return json({ error: CALLBACK_ID_ERROR }, 400);
   }
 
   try {
@@ -99,13 +112,20 @@ export async function POST(request) {
       select: { id: true, platform: true, callback_post_id: true },
     });
     if (!post) return json({ error: "Published post not found." }, 404);
-    if (post.platform !== "Instagram") {
-      return json({ error: "Only Instagram posts accept a callback_post_id.", code: "NOT_INSTAGRAM" }, 400);
+    if (post.platform !== "Instagram" && post.platform !== GBP_PLATFORM) {
+      return json(
+        { error: "Only Instagram and Google Business Profile posts accept a callback_post_id.", code: "NOT_INSTAGRAM" },
+        400,
+      );
+    }
+    // An Instagram post still gets the strict Instagram rule (no '/', 64 max).
+    if (!validCallbackIdFor(post.platform, callbackPostId)) {
+      return json({ error: CALLBACK_ID_ERROR }, 400);
     }
 
     // 5. Atomic write-once update: only succeeds while the field is still empty.
     const written = await prisma.publishedPost.updateMany({
-      where: { id: post.id, platform: "Instagram", callback_post_id: null },
+      where: { id: post.id, platform: post.platform, callback_post_id: null },
       data: { callback_post_id: callbackPostId },
     });
     if (written.count === 1) {
