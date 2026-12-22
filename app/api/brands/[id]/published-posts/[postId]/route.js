@@ -12,6 +12,7 @@ import {
   isValidStatus,
   normalizePublishedPostPlatform,
   serializePublishedPost,
+  GBP_PLATFORM,
   POST_TYPE_STATIC,
   POST_TYPE_CAROUSEL,
   POST_TYPE_REEL,
@@ -20,6 +21,7 @@ import {
   requiresExternalDeleteWebhook,
   sendPublishedPostDeleteToN8n,
 } from "@/lib/published-post-delete-webhook";
+import { resolveGbpPostType, gbpTitleViolation } from "@/lib/gbp-post-rules";
 import { sendPublishedPostToN8n } from "@/lib/published-post-webhook";
 import {
   allowsAutomaticProductionDelivery,
@@ -123,7 +125,7 @@ export async function DELETE(request, { params }) {
     return notFoundOrCollaboratorForbidden(id, postId);
   }
 
-  // Instagram and LinkedIn posts also exist on the social network, and n8n owns
+  // Instagram, LinkedIn and Google Business Profile posts also exist externally, and n8n owns
   // deleting them there. Ask n8n first and only delete locally once it confirms:
   // this row carries the identifiers n8n needs, so removing it before the
   // external delete succeeds would strand a live post with no way to find it.
@@ -235,14 +237,38 @@ export async function POST(request, { params }) {
     const finalPlatform = normalizePublishedPostPlatform(rawPlatform);
     if (!finalPlatform) {
       return NextResponse.json(
-        { error: "Unsupported platform. Must be Instagram or LinkedIn." },
+        { error: "Unsupported platform. Must be Instagram, LinkedIn or Google Business Profile." },
         { status: 400 },
       );
     }
 
+    // Google Business Profile: the platform is fixed for the life of the post.
+    // A post cannot be converted to or from it, because the image was only
+    // validated (16:9 / 4:3) when a GBP post was created.
+    const existingPlatform = normalizePublishedPostPlatform(existing.platform);
+    const isGbpPost = finalPlatform === GBP_PLATFORM;
+    if (existingPlatform === GBP_PLATFORM && !isGbpPost) {
+      return NextResponse.json(
+        { error: "The platform of a Google Business Profile post cannot be changed.", code: "GBP_PLATFORM_LOCKED" },
+        { status: 400 },
+      );
+    }
+    if (isGbpPost && existingPlatform !== GBP_PLATFORM) {
+      return NextResponse.json(
+        { error: "An existing post cannot be converted to Google Business Profile. Create a new post with a 16:9 or 4:3 image.", code: "GBP_CONVERSION_NOT_SUPPORTED" },
+        { status: 400 },
+      );
+    }
+    if (isGbpPost && body.postType !== undefined) {
+      const gbpType = resolveGbpPostType(body.postType);
+      if (!gbpType.ok) {
+        return NextResponse.json({ error: gbpType.error, code: gbpType.code }, { status: 400 });
+      }
+    }
+
     // Post type: normalize (video -> reel). Fall back to existing when not provided.
-    let finalPostType = existing.postType;
-    if (body.postType !== undefined) {
+    let finalPostType = isGbpPost ? POST_TYPE_STATIC : existing.postType;
+    if (body.postType !== undefined && !isGbpPost) {
       const normalized = normalizePostType(body.postType);
       if (!normalized) {
         return NextResponse.json({
@@ -304,6 +330,15 @@ export async function POST(request, { params }) {
           { status: 400 },
         );
       }
+    } else if (isGbpPost) {
+      // Google Business Profile: media is never replaced, so the stored media
+      // must still be exactly the one validated image.
+      if (existingMedia.length !== 1 || existingMedia[0].mediaType !== "IMAGE") {
+        return NextResponse.json(
+          { error: "Google Business Profile posts require exactly one image.", code: "GBP_MEDIA_INVALID" },
+          { status: 400 },
+        );
+      }
     } else {
       // Instagram
       if (isPdfDocument) {
@@ -349,7 +384,14 @@ export async function POST(request, { params }) {
     }
 
     // Optional title: omitted → keep existing; blank/null → clear.
-    if (body.title !== undefined) {
+    // Google Business Profile has no title: a blank value is a no-op, anything
+    // else is refused, so the title stays null.
+    if (body.title !== undefined && isGbpPost) {
+      const titleViolation = gbpTitleViolation(body.title);
+      if (titleViolation) {
+        return NextResponse.json({ error: titleViolation.error, code: titleViolation.code }, { status: 400 });
+      }
+    } else if (body.title !== undefined) {
       const titleParse = parsePostTitle(body.title);
       if (!titleParse.ok) {
         return NextResponse.json({ error: titleParse.error }, { status: 400 });

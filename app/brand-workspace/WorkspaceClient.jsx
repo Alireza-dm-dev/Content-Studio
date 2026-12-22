@@ -10,6 +10,7 @@ import { StatusPill } from "@/components/content-report/StatusPill";
 import PublishedPostsSection from "@/components/PublishedPostsSection";
 import LinkedInPublishedPostsSection from "@/components/LinkedInPublishedPostsSection";
 import StoryContentsSection from "@/components/StoryContentsSection";
+import GoogleBusinessProfileSection from "@/components/GoogleBusinessProfileSection";
 import BrandForumSection from "@/components/BrandForumSection";
 import WorkspaceReviewPanel from "@/components/WorkspaceReviewPanel";
 import BrandAssistant from "@/components/BrandAssistant";
@@ -386,6 +387,9 @@ export default function WorkspaceClient({ brand, initialCalendars = [] }) {
 
       {/* Story Contents: manual Instagram Story handoff (no auto-publishing) */}
       <StoryContentsSection brandId={brand.id} />
+
+      {/* Google Business Profile posts: one 16:9 / 4:3 image + caption */}
+      <GoogleBusinessProfileSection brand={brand} />
 
       {/* LinkedIn Published Posts section */}
       <LinkedInPublishedPostsSection ref={liSectionRef} brand={brand} onCrossPlatformPostCreated={handleCrossPlatformPostCreated} />
